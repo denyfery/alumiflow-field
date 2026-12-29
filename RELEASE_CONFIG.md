@@ -5,7 +5,7 @@
 | Profile | App variant | API | Distribution |
 | --- | --- | --- | --- |
 | `development` | Development | `http://10.0.2.2:8000/api/mobile/v1` | Internal dev client |
-| `preview` | Pilot | `https://app.alumiflow.com/api/mobile/v1` | Internal APK |
+| `preview` | Pilot | `https://pilot.alumiflow.com/api/mobile/v1` | Internal APK |
 | `production` | Production | `https://app.alumiflow.com/api/mobile/v1` | Store build |
 
 Commands:
@@ -29,13 +29,18 @@ This prevents a release build from accidentally shipping with the local developm
 
 ## Version
 
-Field 0.4 Pilot Release Hardening starts at:
+Field 0.4 Pilot testing build:
 
 - Version: `0.4.0`
-- Android `versionCode`: `10`
-- iOS `buildNumber`: `10`
+- Android `versionCode`: `11`
+- iOS `buildNumber`: `11`
 
 Bump the build number for every distributed binary.
+
+Use the existing remote Android keystore in EAS for the preview profile.
+Do not distribute the local Gradle debug-signed APK. A device with a debug
+installation cannot upgrade directly to a release signed with a different key.
+Sync pending work before removing any installation.
 
 ## Branding status
 
