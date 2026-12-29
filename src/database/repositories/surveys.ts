@@ -23,7 +23,7 @@ type ItemRow = {
   local_uuid: string;
   server_id: number | null;
   survey_id: number;
-  product_id: number;
+  product_id: number | null;
   product_name: string;
   group_code: string | null;
   group_title: string | null;
@@ -287,7 +287,7 @@ export async function upsertSurveyItemLocal(input: {
   surveyId: number;
   localUuid: string;
   serverId?: number | null;
-  productId: number;
+  productId: number | null;
   productName: string;
   groupCode?: string | null;
   groupTitle?: string | null;

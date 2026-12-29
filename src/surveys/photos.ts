@@ -1,3 +1,5 @@
+import { withSurveyMutation } from '@/database/survey-mutation';
+import { getSurvey } from '@/database/repositories/surveys';
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
@@ -47,24 +49,34 @@ export async function captureSurveyPhotoLocal(
   await FileSystem.copyAsync({ from: optimizedUri, to: targetUri });
   await FileSystem.deleteAsync(optimizedUri, { idempotent: true }).catch(() => undefined);
 
-  await insertQueuedSurveyPhoto({
-    localUuid,
-    surveyId: survey.id,
-    category: 'location',
-    originalName: `survey-${survey.id}-${localUuid}.jpg`,
-    localUri: targetUri,
-    mime: 'image/jpeg',
-  });
+  try {
+    await withSurveyMutation(async () => {
+      const current = await getSurvey(profile, survey.id);
+      if (!current || current.status !== 'in_progress') throw new Error('Survei sudah berubah. Buka kembali survei sebelum menambahkan foto.');
+      await insertQueuedSurveyPhoto({
+        localUuid,
+        surveyId: survey.id,
+        category: 'location',
+        originalName: `survey-${survey.id}-${localUuid}.jpg`,
+        localUri: targetUri,
+        mime: 'image/jpeg',
+      });
 
-  await enqueueOperation(profile, {
-    resourceType: 'survey_photo',
-    resourceUuid: localUuid,
-    action: 'survey.photo.upload',
-    payload: {
-      surveyId: survey.id,
-      mobileUuid: localUuid,
-    },
-  });
+      await enqueueOperation(profile, {
+        resourceType: 'survey_photo',
+        resourceUuid: localUuid,
+        action: 'survey.photo.upload',
+        payload: {
+          surveyId: survey.id,
+          mobileUuid: localUuid,
+        },
+      });
+
+    });
+  } catch (error) {
+    await deleteLocalPhotoFile(targetUri);
+    throw error;
+  }
 
   return localUuid;
 }
@@ -102,14 +114,24 @@ export async function deleteLocalPhotoFile(uri: string | null): Promise<void> {
 }
 
 
-export async function removeUnsyncedSurveyPhoto(localUuid: string): Promise<void> {
-  const photo = await getSurveyPhoto(localUuid);
-  if (!photo) return;
-  if (photo.sync_status === 'uploaded') {
-    throw new Error('Foto yang sudah tersinkron belum dapat dihapus dari Field RC2.');
-  }
-
-  await removeQueuedOperationsForResource('survey_photo', localUuid);
-  await deleteLocalPhotoFile(photo.local_uri);
-  await deleteSurveyPhotoLocal(localUuid);
+/** Delete locally now, replay remotely later; also handles an upload whose response was lost. */
+export async function removeSurveyPhoto(profile: MobileProfile, surveyId: number, localUuid: string): Promise<void> {
+  let localUri: string | null = null;
+  await withSurveyMutation(async () => {
+    const survey = await getSurvey(profile, surveyId);
+    if (!survey || !['in_progress', 'completed'].includes(survey.status)) {
+      throw new Error('Foto hanya dapat dihapus saat survei berjalan atau sudah selesai.');
+    }
+    const photo = await getSurveyPhoto(localUuid);
+    if (!photo) return;
+    if (photo.survey_id !== surveyId) throw new Error('Foto bukan bagian dari survei ini.');
+    await removeQueuedOperationsForResource('survey_photo', localUuid);
+    await enqueueOperation(profile, {
+      resourceType: 'survey_photo', resourceUuid: localUuid, action: 'survey.photo.delete',
+      payload: { surveyId, photoKey: photo.server_id ?? localUuid },
+    });
+    await deleteSurveyPhotoLocal(localUuid);
+    localUri = photo.local_uri;
+  });
+  await deleteLocalPhotoFile(localUri);
 }

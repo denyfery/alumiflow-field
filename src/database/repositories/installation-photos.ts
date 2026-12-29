@@ -94,7 +94,7 @@ export async function replaceServerInstallationPhotos(installationId: number, ph
       `INSERT INTO installation_photos (
         local_uuid, server_id, installation_id, issue_mobile_uuid, type, original_name, caption,
         local_uri, remote_url, mime, sync_status, last_error, created_at, local_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, 'uploaded', NULL, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'uploaded', NULL, ?, ?)`,
       localUuid,
       photo.id,
       installationId,
@@ -102,6 +102,7 @@ export async function replaceServerInstallationPhotos(installationId: number, ph
       photo.type,
       photo.original_name,
       photo.caption,
+      photo.local_uri ?? null,
       photo.url,
       photo.created_at,
       now,
@@ -128,7 +129,7 @@ export async function markInstallationPhotoUploaded(input: { localUuid: string; 
   const db = await getDatabase();
   await db.runAsync(
     `UPDATE installation_photos
-        SET server_id = ?, remote_url = ?, local_uri = NULL,
+        SET server_id = ?, remote_url = ?,
             sync_status = 'uploaded', last_error = NULL, local_updated_at = ?
       WHERE local_uuid = ?`,
     input.serverId,

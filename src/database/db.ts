@@ -393,4 +393,49 @@ export async function initializeDatabase(): Promise<void> {
     });
   }
 
+  if (currentVersion < 9) {
+    // Existing offline survey items must survive the catalog link becoming optional.
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TABLE survey_items_custom (
+          local_uuid TEXT PRIMARY KEY NOT NULL,
+          server_id INTEGER,
+          survey_id INTEGER NOT NULL,
+          product_id INTEGER,
+          product_name TEXT NOT NULL,
+          group_code TEXT,
+          group_title TEXT,
+          measurements_json TEXT NOT NULL,
+          quantity INTEGER NOT NULL,
+          notes TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          billing_unit TEXT,
+          volume REAL,
+          local_updated_at TEXT NOT NULL,
+          FOREIGN KEY (survey_id) REFERENCES surveys(id) ON DELETE CASCADE
+        );
+        INSERT INTO survey_items_custom
+          SELECT local_uuid, server_id, survey_id, product_id, product_name,
+                 group_code, group_title, measurements_json, quantity, notes,
+                 sort_order, billing_unit, volume, local_updated_at
+            FROM survey_items;
+        DROP TABLE survey_items;
+        ALTER TABLE survey_items_custom RENAME TO survey_items;
+        CREATE INDEX survey_items_survey_idx ON survey_items (survey_id, sort_order);
+      `);
+      await db.runAsync(
+        'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+        9,
+        new Date().toISOString(),
+      );
+    });
+  }
+
+  if (currentVersion < 10) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync('ALTER TABLE products ADD COLUMN image_url TEXT;');
+      await db.runAsync('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',10,new Date().toISOString());
+    });
+  }
+
 }

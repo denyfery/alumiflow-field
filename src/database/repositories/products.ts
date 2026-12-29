@@ -4,6 +4,7 @@ import type { MobileProduct, MobileProfile } from '@/types/api';
 type ProductRow = {
   id: number;
   code: string | null;
+  image_url: string | null;
   name: string;
   category: string | null;
   billing_unit: string;
@@ -16,6 +17,7 @@ function rowToProduct(row: ProductRow): MobileProduct {
   return {
     id: row.id,
     code: row.code,
+    image_url: row.image_url,
     name: row.name,
     category: row.category,
     billing_unit: row.billing_unit,
@@ -38,8 +40,8 @@ export async function replaceProducts(profile: MobileProfile, products: MobilePr
       await db.runAsync(
         `INSERT INTO products (
           id, company_id, code, name, category, billing_unit,
-          calculation_type, measurement_schema_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          calculation_type, measurement_schema_json, updated_at, image_url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         product.id,
         profile.company.id,
         product.code,
@@ -49,6 +51,7 @@ export async function replaceProducts(profile: MobileProfile, products: MobilePr
         product.calculation_type,
         JSON.stringify(product.measurement_schema ?? []),
         product.updated_at,
+        product.image_url ?? null,
       );
     }
   });
@@ -58,7 +61,7 @@ export async function listProducts(companyId: number): Promise<MobileProduct[]> 
   const db = await getDatabase();
   const rows = await db.getAllAsync<ProductRow>(
     `SELECT id, code, name, category, billing_unit, calculation_type,
-            measurement_schema_json, updated_at
+            measurement_schema_json, updated_at, image_url
        FROM products
       WHERE company_id = ?
       ORDER BY name`,
@@ -71,7 +74,7 @@ export async function getProduct(companyId: number, id: number): Promise<MobileP
   const db = await getDatabase();
   const row = await db.getFirstAsync<ProductRow>(
     `SELECT id, code, name, category, billing_unit, calculation_type,
-            measurement_schema_json, updated_at
+            measurement_schema_json, updated_at, image_url
        FROM products
       WHERE company_id = ? AND id = ?`,
     companyId,

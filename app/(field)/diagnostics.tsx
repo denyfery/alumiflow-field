@@ -1,3 +1,4 @@
+import { useFieldStyles } from '@/ui/theme-provider';
 import { router } from 'expo-router';
 import { Share, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,6 +11,8 @@ import { appVersionLabel, diagnosticsText, maskDeviceId } from '@/support/diagno
 import { fieldTheme } from '@/ui/theme';
 
 export default function DiagnosticsScreen() {
+ const styles=useFieldStyles(base_styles);
+
   const { profile, offlineSession } = useSession();
   const sync = useSync();
   const { t, formatDateTime, locale } = useFieldI18n();
@@ -71,6 +74,8 @@ export default function DiagnosticsScreen() {
 }
 
 function InfoGroup({ title, rows }: { title: string; rows: Array<[string, string]> }) {
+ const styles=useFieldStyles(base_styles);
+
   return (
     <View style={styles.group}>
       <Text style={styles.groupTitle}>{title}</Text>
@@ -88,7 +93,7 @@ function displayServer(value: string): string {
   return value.replace(/^https?:\/\//, '').replace(/\/api\/mobile\/v1\/?$/, '');
 }
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
   container: { padding: 20, gap: 16, paddingBottom: 44 },
   group: { backgroundColor: fieldTheme.colors.surface, borderWidth: 1, borderColor: fieldTheme.colors.border, borderRadius: fieldTheme.radius.lg, padding: 16, gap: 10 },

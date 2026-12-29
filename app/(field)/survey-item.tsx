@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FieldFormScrollView, FieldKeyboardViewport } from '@/components/field-keyboard';
+import * as Crypto from 'expo-crypto';
+import { SurveyPhotoGallery } from '@/components/survey-photo-gallery';
+import { ensureCameraPermission } from '@/permissions/field-permissions';
+import { measurementArea } from '@/ui/measurement-preview';
+import { useReducedMotion } from '@/ui/use-reduced-motion';
+import { useFieldStyles } from '@/ui/theme-provider';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
-import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSession } from '@/auth/session-provider';
+import { ProductThumbnail } from '@/components/product-thumbnail';
+import { FieldIcon } from '@/components/field-icon';
+import { captureSurveyPhotoLocal, removeSurveyPhoto } from '@/surveys/photos';
 import { FieldActionButton, FieldHeader, LoadingCards } from '@/components/field-ui';
 import { listProducts } from '@/database/repositories/products';
 import { getSurvey } from '@/database/repositories/surveys';
@@ -14,23 +24,33 @@ import { useFieldTheme } from '@/ui/theme-provider';
 import type { MobileProduct, MobileSurvey } from '@/types/api';
 
 export default function SurveyItemScreen() {
+ const styles=useFieldStyles(base_styles);
+ const reduced=useReducedMotion();
+
   const theme = useFieldTheme();
   const params = useLocalSearchParams<{ surveyId: string; itemUuid?: string }>();
   const surveyId = Number(params.surveyId);
   const itemUuid = params.itemUuid ? String(params.itemUuid) : null;
   const { profile } = useSession();
   const { t, businessLabel } = useFieldI18n();
-  const { connectivity, syncNow } = useSync();
+  const { connectivity, syncNow, revision } = useSync();
   const [survey, setSurvey] = useState<MobileSurvey | null>(null);
   const [products, setProducts] = useState<MobileProduct[]>([]);
   const [productId, setProductId] = useState<number | null>(null);
+  const [custom, setCustom] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [billingUnit, setBillingUnit] = useState('unit');
+  const [volume, setVolume] = useState('');
   const [productPickerOpen, setProductPickerOpen] = useState(false);
   const [productQuery, setProductQuery] = useState('');
   const [measurements, setMeasurements] = useState<Record<string, string>>({});
+
   const [quantity, setQuantity] = useState('1');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const draftUuid = useRef(Crypto.randomUUID());
 
   const load = useCallback(async () => {
     if (!profile) return;
@@ -38,10 +58,15 @@ export default function SurveyItemScreen() {
     setSurvey(nextSurvey);
     setProducts(nextProducts);
 
+    if (!itemUuid && profile.company.workflow_mode !== 'advanced') setCustom(true);
     if (nextSurvey && itemUuid) {
       const item = nextSurvey.items.find((candidate) => candidate.mobile_uuid === itemUuid);
       if (item) {
         setProductId(item.product_id);
+        setCustom(item.product_id === null);
+        setCustomName(item.product_id === null ? item.product_name : '');
+        setBillingUnit(item.billing_unit ?? 'unit');
+        setVolume(item.volume === null ? '' : String(item.volume));
         setMeasurements(Object.fromEntries(Object.entries(item.measurements).map(([key, value]) => [key, String(value)])));
         setQuantity(String(item.quantity));
         setNotes(item.notes ?? '');
@@ -52,6 +77,12 @@ export default function SurveyItemScreen() {
   useEffect(() => {
     load().catch((e) => setError(e instanceof Error ? e.message : t('Failed to load form.')));
   }, [load, t]);
+
+  useEffect(() => {
+    let active = true;
+    if (profile) getSurvey(profile, surveyId).then(value => { if (active && value) setSurvey(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [profile, surveyId, revision]);
 
   const product = useMemo(() => products.find((item) => item.id === productId) ?? null, [products, productId]);
   const filteredProducts = useMemo(() => {
@@ -66,17 +97,21 @@ export default function SurveyItemScreen() {
     return <SafeAreaView style={styles.safeArea}><View style={styles.loadingWrap}><LoadingCards count={2} /></View></SafeAreaView>;
   }
 
+  const area=measurementArea(product,measurements,quantity);
   const currentProfile = profile;
   const currentSurvey = survey;
 
   async function save() {
+    if (saving || photoBusy) return;
     setError(null);
-    if (!product) { setError(t('Select a product first.')); return; }
+    if (!product && !custom) { setError(t('Select a product first.')); return; }
+    if (custom && !customName.trim()) { setError(t('Custom item name is required.')); return; }
+    if (custom && !billingUnit.trim()) { setError(t('Billing unit is required.')); return; }
     const qty = Number(quantity);
     if (!Number.isInteger(qty) || qty < 1) { setError(t('Quantity must be at least 1.')); return; }
 
     const normalized: Record<string, string | number> = {};
-    for (const field of product.measurement_schema) {
+    for (const field of product?.measurement_schema ?? []) {
       const raw = (measurements[field.key] ?? '').trim();
       const visibleLabel = businessLabel(field.label);
       if (field.required && raw === '') { setError(t('{field} is required.', { field: visibleLabel })); return; }
@@ -89,14 +124,28 @@ export default function SurveyItemScreen() {
         normalized[field.key] = raw;
       }
     }
+    if (custom) {
+      for (const key of ['width_mm', 'height_mm']) {
+        const raw = (measurements[key] ?? '').trim();
+        if (raw === '') continue;
+        const value = Number(raw.replace(',', '.'));
+        if (!Number.isFinite(value) || value < 0) { setError(t('Custom measurements must be positive numbers.')); return; }
+        normalized[key] = value;
+      }
+    }
+    const customVolume = volume.trim() === '' ? null : Number(volume.replace(',', '.'));
+    if (custom && customVolume !== null && (!Number.isFinite(customVolume) || customVolume < 0)) { setError(t('Volume must be a positive number.')); return; }
 
     setSaving(true);
     try {
       await saveSurveyItemLocal(currentProfile, currentSurvey, product, {
-        localUuid: itemUuid,
+        localUuid: itemUuid ?? draftUuid.current,
         measurements: normalized,
         quantity: qty,
         notes: notes.trim() || null,
+        productName: custom ? customName.trim() : undefined,
+        billingUnit: custom ? billingUnit.trim() : undefined,
+        volume: custom ? customVolume : null,
       });
       if (connectivity === 'online') await syncNow();
       router.back();
@@ -107,29 +156,62 @@ export default function SurveyItemScreen() {
     }
   }
 
+  async function capturePhoto() {
+    if (photoBusy || saving) return;
+    setPhotoBusy(true); setError(null);
+    try {
+      if (!await ensureCameraPermission(t)) return;
+      await captureSurveyPhotoLocal(currentProfile, currentSurvey);
+      const fresh = await getSurvey(currentProfile, surveyId);
+      if (fresh) setSurvey(fresh);
+    } catch (error) { setError(error instanceof Error ? error.message : 'Foto belum tersimpan.'); }
+    finally { setPhotoBusy(false); }
+  }
+
+  function deletePhoto(key: string) {
+    const english = currentProfile.user.locale === 'en';
+    Alert.alert(english ? 'Delete this photo?' : 'Hapus foto ini?',
+      english ? 'Only this photo will be removed. Measurements and other photos stay unchanged. Deletion syncs when online.'
+        : 'Hanya foto ini yang dihapus. Ukuran dan foto lain tetap tersimpan. Penghapusan disinkronkan saat online.', [
+      { text: english ? 'Cancel' : 'Batal', style: 'cancel' },
+      { text: english ? 'Delete photo' : 'Hapus foto', style: 'destructive', onPress: () => { void (async () => {
+        setPhotoBusy(true); setError(null);
+        try {
+          await removeSurveyPhoto(currentProfile, surveyId, key);
+          const fresh = await getSurvey(currentProfile, surveyId); if (fresh) setSurvey(fresh);
+          if (connectivity === 'online') await syncNow();
+        } catch (error) { setError(error instanceof Error ? error.message : 'Foto belum dihapus.'); }
+        finally { setPhotoBusy(false); }
+      })(); } },
+    ]);
+  }
+
   function selectProduct(next: MobileProduct) {
+    setCustom(false);
     setProductId(next.id);
     if (!itemUuid) setMeasurements({});
     setProductQuery('');
     setProductPickerOpen(false);
   }
 
+  function selectCustom() {
+    setProductId(null);
+    setCustom(true);
+    if (!itemUuid) setMeasurements({});
+    setProductPickerOpen(false);
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 12}
-      >
-        <ScrollView
+      <FieldKeyboardViewport>
+        <FieldFormScrollView
           contentContainerStyle={styles.container}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
         >
           <FieldHeader
             eyebrow={t('MEASUREMENT')}
-            title={itemUuid ? t('Edit Item') : t('Add Item')}
+            title={itemUuid ? t('Edit Item') : profile.user.locale === 'en' ? 'Record measurements' : 'Catat ukuran'}
             subtitle={`${survey.survey_number} · ${survey.customer?.name ?? '-'}`}
             onBack={() => router.back()}
             backLabel={t('My Surveys')}
@@ -137,8 +219,13 @@ export default function SurveyItemScreen() {
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>{t('Product')}</Text>
-            {product ? (
-              <View style={[styles.selectedProductCard, { borderColor: theme.colors.primaryBorder, backgroundColor: theme.colors.primarySoft }]}>
+            {custom ? (
+              <Pressable disabled={saving} onPress={() => setProductPickerOpen(true)} style={styles.chooseProductButton}>
+                <View style={{ flex: 1 }}><Text style={styles.chooseProductTitle}>{t('Custom item')}</Text><Text style={styles.chooseProductHint}>{t('No Product Master needed')}</Text></View>
+                <Text style={[styles.changeProductText, { color: theme.colors.primary }]}>{t('Change product')}</Text>
+              </Pressable>
+            ) : product ? (
+              <View style={styles.selectedProductCard}><ProductThumbnail uri={product.image_url} name={product.name}/>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.selectedProductName}>{product.name}</Text>
                   <Text style={styles.productMeta}>{[product.code, product.category ?? product.billing_unit].filter(Boolean).join(' · ')}</Text>
@@ -148,7 +235,7 @@ export default function SurveyItemScreen() {
                 </Pressable>
               </View>
             ) : (
-              <Pressable disabled={products.length === 0} onPress={() => setProductPickerOpen(true)} style={[styles.chooseProductButton, products.length === 0 && styles.disabled]}>
+              <Pressable onPress={() => setProductPickerOpen(true)} style={styles.chooseProductButton}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.chooseProductTitle}>{t('Choose product')}</Text>
                   <Text style={styles.chooseProductHint}>{t('Search by product name or code')}</Text>
@@ -156,17 +243,24 @@ export default function SurveyItemScreen() {
                 <Text style={[styles.chooseProductArrow, { color: theme.colors.primary }]}>→</Text>
               </Pressable>
             )}
-            {products.length === 0 ? <Text style={styles.muted}>{t('Product Master has not synced yet. Go back and press Sync.')}</Text> : null}
+            <Pressable onPress={selectCustom} style={styles.chooseProductButton}><Text style={[styles.chooseProductTitle, { color: theme.colors.primary }]}>{t('Use custom item instead')}</Text></Pressable>
           </View>
 
-          {product ? (
+          {product || custom ? (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>{t('Measurements · {product}', { product: product.name })}</Text>
-              {product.measurement_schema.length === 0 ? <Text style={styles.muted}>{t('This product does not require measurement attributes.')}</Text> : null}
-              {product.measurement_schema.map((field) => {
+              <Text style={styles.cardTitle}>{profile.user.locale==='en'?'Opening measurements':'Ukuran bukaan'}</Text><Text style={styles.muted}>{profile.user.locale==='en'?'Measure inside the frame. Check the unit beside each field.':'Ukur sisi dalam kusen. Perhatikan satuan di setiap kolom.'}</Text>
+              {product && product.measurement_schema.length === 0 ? <Text style={styles.muted}>{t('This product does not require measurement attributes.')}</Text> : null}
+              {custom ? <>
+                <View style={styles.field}><Text style={styles.label}>{t('Custom item name')} *</Text><TextInput value={customName} onChangeText={setCustomName} style={styles.input} /></View>
+                {(['width_mm', 'height_mm'] as const).map((key) => <View key={key} style={styles.field}><Text style={styles.label}>{t(key === 'width_mm' ? 'Width (mm)' : 'Height (mm)')}</Text><TextInput value={measurements[key] ?? ''} onChangeText={value => setMeasurements(current => ({...current, [key]: value}))} keyboardType="decimal-pad" style={styles.input}/></View>)}
+                <View style={styles.field}><Text style={styles.label}>{t('Billing unit')} *</Text><TextInput value={billingUnit} onChangeText={setBillingUnit} style={styles.input} /></View>
+                <View style={styles.field}><Text style={styles.label}>{t('Total volume (optional)')}</Text><TextInput value={volume} onChangeText={setVolume} keyboardType="decimal-pad" style={styles.input} /></View>
+                <Text style={styles.muted}>{t('Price and materials are reviewed when preparing the quotation.')}</Text>
+              </> : null}
+              <View style={styles.measureGrid}>{(product?.measurement_schema ?? []).map((field) => {
                 const visibleLabel = businessLabel(field.label);
                 return (
-                  <View key={field.key} style={styles.field}>
+                  <View key={field.key} style={[styles.field,styles.measureField]}>
                     <Text style={styles.label}>{visibleLabel}{field.required ? ' *' : ''}{field.unit ? ` (${field.unit})` : ''}</Text>
                     <TextInput
                       value={measurements[field.key] ?? ''}
@@ -178,12 +272,22 @@ export default function SurveyItemScreen() {
                     />
                   </View>
                 );
-              })}
+              })}</View>
 
               <View style={styles.field}>
                 <Text style={styles.label}>{t('Quantity')} *</Text>
-                <TextInput value={quantity} onChangeText={setQuantity} keyboardType="number-pad" style={styles.input} />
+                <View style={styles.quantityRow}><Pressable accessibilityRole="button" accessibilityLabel={profile.user.locale==='en'?'Reduce quantity':'Kurangi jumlah'} disabled={Number(quantity)<=1||saving} onPress={()=>setQuantity(String(Math.max(1,Number(quantity||1)-1)))} style={styles.stepButton}><Text style={styles.stepText}>−</Text></Pressable><TextInput accessibilityLabel={t('Quantity')} value={quantity} onChangeText={setQuantity} keyboardType="number-pad" style={[styles.input,{flex:1,textAlign:'center'}]}/><Pressable accessibilityRole="button" accessibilityLabel={profile.user.locale==='en'?'Increase quantity':'Tambah jumlah'} disabled={saving} onPress={()=>setQuantity(String(Number(quantity||0)+1))} style={styles.stepButton}><Text style={styles.stepText}>+</Text></Pressable></View>
               </View>
+              {area!==null&&<View style={[styles.photoRow,{backgroundColor:theme.colors.warningSoft,padding:12,borderRadius:8,borderTopWidth:0}]}><FieldIcon name="info" color={theme.colors.warning}/><Text style={[styles.label,{color:theme.colors.text}]}>{profile.user.locale==='en'?'Calculated area':'Luas terhitung'} {area.toLocaleString(profile.user.locale==='en'?'en-GB':'id-ID',{maximumFractionDigits:3})} m²</Text></View>}
+              <View style={styles.photoRow}>
+                <View style={{ flex: 1 }}><Text style={styles.label}>{profile.user.locale === 'en' ? 'Survey photos' : 'Foto survei'}</Text>
+                  <Text style={styles.muted}>{survey.photos.length} {profile.user.locale === 'en' ? 'photos � shared across this survey' : 'foto � bersama untuk survei ini'}</Text></View>
+                <FieldActionButton compact fullWidth={false} icon="camera" variant="secondary" disabled={saving || photoBusy}
+                  label={photoBusy ? (profile.user.locale === 'en' ? 'Processing�' : 'Memproses�') : (profile.user.locale === 'en' ? 'Add photo' : 'Tambah foto')} onPress={capturePhoto} />
+              </View>
+              <Text style={styles.muted}>{profile.user.locale === 'en' ? 'Photos are saved immediately, separately from measurements. Delete any photo you do not need below.' : 'Foto langsung tersimpan, terpisah dari ukuran item. Hapus foto yang tidak digunakan di bawah ini.'}</Text>
+              <SurveyPhotoGallery photos={survey.photos} english={profile.user.locale === 'en'} busy={saving || photoBusy}
+                editable={['in_progress', 'completed'].includes(survey.status)} onRemove={deletePhoto} />
               <View style={styles.field}>
                 <Text style={styles.label}>{t('Notes')}</Text>
                 <TextInput value={notes} onChangeText={setNotes} multiline numberOfLines={3} placeholder={t('Measurement notes')} placeholderTextColor={fieldTheme.colors.textSoft} style={[styles.input, styles.textarea]} />
@@ -191,13 +295,14 @@ export default function SurveyItemScreen() {
             </View>
           ) : null}
 
-          {error ? <View style={styles.errorCard}><Text style={styles.errorText}>{error}</Text></View> : null}
-          <FieldActionButton onPress={save} disabled={saving || !product} label={saving ? t('Saving…') : t('Save Measurement')} />
-        </ScrollView>
-      </KeyboardAvoidingView>
 
-        <Modal visible={productPickerOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setProductPickerOpen(false)}>
-          <SafeAreaView style={styles.pickerSafeArea}>
+
+        </FieldFormScrollView>
+        <View style={styles.saveDock}>{error&&<Text accessibilityRole="alert" style={styles.errorText}>{error}</Text>}<FieldActionButton onPress={save} disabled={saving || photoBusy || (!product && !custom)} label={saving ? t('Saving…') : t('Save Measurement')} /><Text style={styles.saveHint}>{profile.user.locale==='en'?'Saved on this device first':'Disimpan di perangkat terlebih dahulu'}</Text></View>
+      </FieldKeyboardViewport>
+
+        <Modal visible={productPickerOpen} animationType={reduced===false?"fade":"none"} presentationStyle="pageSheet" onRequestClose={() => setProductPickerOpen(false)}>
+          <SafeAreaView style={styles.pickerSafeArea}><FieldKeyboardViewport>
             <View style={styles.pickerHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.pickerEyebrow, { color: theme.colors.primary }]}>{t('PRODUCT')}</Text>
@@ -253,17 +358,18 @@ export default function SurveyItemScreen() {
                 </View>
               }
             />
-          </SafeAreaView>
+          </FieldKeyboardViewport></SafeAreaView>
         </Modal>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
+  measureGrid:{flexDirection:'row',flexWrap:'wrap',gap:12},measureField:{flexGrow:1,flexBasis:'45%',minWidth:130},quantityRow:{flexDirection:'row',gap:8},stepButton:{width:48,minHeight:48,alignItems:'center',justifyContent:'center',borderWidth:1,borderColor:fieldTheme.colors.borderStrong,borderRadius:9},stepText:{fontSize:23,color:fieldTheme.colors.text},photoRow:{flexDirection:'row',alignItems:'center',gap:12,borderTopWidth:1,borderTopColor:fieldTheme.colors.border,paddingTop:16},saveDock:{paddingHorizontal:20,paddingTop:12,paddingBottom:12,borderTopWidth:1,borderTopColor:fieldTheme.colors.border,backgroundColor:fieldTheme.colors.background,gap:6},saveHint:{fontSize:12,color:fieldTheme.colors.textMuted,textAlign:'center'},
   safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
   loadingWrap: { flex: 1, padding: 20, justifyContent: 'center' },
-  container: { padding: 20, gap: 15, paddingBottom: 132 },
-  card: { backgroundColor: fieldTheme.colors.surface, borderWidth: 1, borderColor: fieldTheme.colors.border, borderRadius: fieldTheme.radius.lg, padding: 16, gap: 12 },
+  container: { padding: 20, gap: 20, paddingBottom: 24, width:'100%',maxWidth:680,alignSelf:'center' },
+  card: { borderBottomWidth:1,borderColor:fieldTheme.colors.border,paddingBottom:20,gap:14 },
   cardTitle: { color: fieldTheme.colors.text, fontSize: 17, fontWeight: '800' },
   selectedProductCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: fieldTheme.colors.primaryBorder, backgroundColor: fieldTheme.colors.primarySoft, borderRadius: fieldTheme.radius.md, padding: 13 },
   selectedProductName: { color: fieldTheme.colors.text, fontWeight: '800', fontSize: 15 },

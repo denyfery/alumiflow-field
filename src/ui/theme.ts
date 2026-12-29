@@ -1,14 +1,15 @@
 import type { CompanyAppearance } from '@/types/api';
 
 const baseColors = {
-  background: '#F6F9FB',
+  measureGold: '#E8C77E',
+  background: '#FAF8F4',
   surface: '#FFFFFF',
-  surfaceMuted: '#F1F5F9',
-  border: '#E5EAF0',
-  borderStrong: '#D6DEE8',
+  surfaceMuted: '#F1EFE9',
+  border: '#DFDDD7',
+  borderStrong: '#A8ADA9',
   text: '#0F172A',
-  textMuted: '#64748B',
-  textSoft: '#94A3B8',
+  textMuted: '#52615D',
+  textSoft: '#64736E',
   success: '#15803D',
   successSoft: '#F0FDF4',
   successBorder: '#BBF7D0',
@@ -25,7 +26,7 @@ const baseColors = {
 
 const defaultAppearance: CompanyAppearance = {
   source: 'system',
-  primary_color: '#0F766E',
+  primary_color: '#075D49',
   accent_color: '#F0FDFA',
   navbar_color: '#FFFFFF',
 };
@@ -43,7 +44,7 @@ export function createFieldTheme(appearance?: CompanyAppearance | null) {
   // Mobile uses one company brand color and derives a calm tonal palette.
   // accent_color/navbar_color remain part of the API contract for web/diagnostics,
   // but they intentionally do not drive Field surfaces.
-  const primarySoft = mixHex(primary, '#FFFFFF', 0.91);
+  const primarySoft = '#E5EDDF';
   const navbar = baseColors.surface;
 
   return {

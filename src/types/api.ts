@@ -23,7 +23,7 @@ export type UserProfile = {
   name: string;
   email: string;
   phone: string | null;
-  role: 'surveyor' | 'installer';
+  role: 'owner' | 'surveyor' | 'installer';
   locale: string | null;
 };
 
@@ -40,6 +40,7 @@ export type CompanyProfile = {
   display_name: string;
   timezone: string | null;
   mobile_field_enabled: boolean;
+  workflow_mode?: 'simple' | 'advanced';
   appearance?: CompanyAppearance | null;
 };
 
@@ -98,6 +99,7 @@ export type MeasurementField = {
 };
 
 export type MobileProduct = {
+  image_url?: string | null;
   id: number;
   code: string | null;
   name: string;
@@ -120,7 +122,7 @@ export type MobileSurveyCustomer = {
 export type MobileSurveyItem = {
   id: number | null;
   mobile_uuid: string | null;
-  product_id: number;
+  product_id: number | null;
   product_name: string;
   group_code: string | null;
   group_title: string | null;
@@ -163,7 +165,12 @@ export type MobileFieldEvent = {
   last_error?: string | null;
 };
 
+export type SurveyPriceRange =
+  | { status: 'requested' }
+  | { status: 'approved'; minimum: number; maximum: number; scope: string };
+
 export type MobileSurvey = {
+  price_range?: SurveyPriceRange | null;
   id: number;
   public_id: string;
   survey_number: string;
@@ -175,6 +182,7 @@ export type MobileSurvey = {
   version: number;
   started_at: string | null;
   completed_at: string | null;
+  created_at?: string | null;
   updated_at: string | null;
   customer: MobileSurveyCustomer | null;
   items: MobileSurveyItem[];
@@ -305,6 +313,7 @@ export type MobileInstallation = {
   notes: string | null;
   started_at: string | null;
   completed_at: string | null;
+  created_at?: string | null;
   updated_at: string | null;
   customer: MobileInstallationCustomer | null;
   items: MobileInstallationItem[];

@@ -1,3 +1,4 @@
+import { scheduleDate } from '@/ui/field-tasks';
 import { useMemo } from 'react';
 import { useSession } from '@/auth/session-provider';
 import { dateLocale, normalizeLocale, t, translateBusinessLabel, type FieldLocale } from '@/i18n';
@@ -20,8 +21,8 @@ export function useFieldI18n() {
 
 function formatDate(locale: FieldLocale, value: string | null | undefined): string {
   if (!value) return '-';
-  const date = new Date(`${value.slice(0, 10)}T00:00:00`);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(dateLocale(locale), { day: 'numeric', month: 'short', year: 'numeric' });
+  const key = scheduleDate(value);
+  return key ? new Date(key).toLocaleDateString(dateLocale(locale), { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '-';
 }
 
 function formatDateTime(locale: FieldLocale, value: string | null | undefined): string {
@@ -36,6 +37,8 @@ function statusLabel(locale: FieldLocale, status: string): string {
     draft: t(locale, 'Draft'),
     in_progress: t(locale, 'In Progress'),
     completed: t(locale, 'Completed'),
+    on_hold: t(locale, 'On hold'),
+    cancelled: t(locale, 'Cancelled'),
   };
   return map[status] ?? status.replace(/_/g, ' ').toUpperCase();
 }

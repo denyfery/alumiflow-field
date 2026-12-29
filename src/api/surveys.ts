@@ -1,12 +1,29 @@
 import { apiRequest } from '@/api/client';
 import type { MobileSurvey, SurveySnapshotResponse } from '@/types/api';
 
+export type SurveyCustomerChoice = { id: number; name: string; address: string | null };
+
+export async function searchSurveyCustomers(search: string): Promise<{ customers: SurveyCustomerChoice[] }> {
+  return apiRequest(`/surveys/customers?search=${encodeURIComponent(search)}`);
+}
+
+export async function createSurveyRequest(
+  data: ({ customer_id: number } | { new_customer: { name: string; whatsapp: string | null } }) & { address: string | null; notes: string | null },
+  idempotencyKey: string,
+): Promise<MobileSurvey> {
+  return apiRequest('/surveys', { method: 'POST', idempotencyKey, body: JSON.stringify(data) });
+}
+
 export async function surveySnapshotRequest(): Promise<SurveySnapshotResponse> {
   return apiRequest<SurveySnapshotResponse>('/surveys');
 }
 
 export async function surveyDetailRequest(id: number): Promise<MobileSurvey> {
   return apiRequest<MobileSurvey>(`/surveys/${id}`);
+}
+
+export async function requestSurveyPriceRange(id: number): Promise<MobileSurvey> {
+  return apiRequest<MobileSurvey>(`/surveys/${id}/price-range`, { method: 'POST' });
 }
 
 export async function startSurveyRequest(id: number, version: number, idempotencyKey: string): Promise<MobileSurvey> {
@@ -22,7 +39,10 @@ export async function upsertSurveyItemRequest(input: {
   mobileUuid: string;
   version: number;
   idempotencyKey: string;
-  productId: number;
+  productId: number | null;
+  productName?: string | null;
+  billingUnit?: string | null;
+  volume?: number | null;
   groupCode?: string | null;
   groupTitle?: string | null;
   measurements: Record<string, string | number>;
@@ -35,6 +55,9 @@ export async function upsertSurveyItemRequest(input: {
     body: JSON.stringify({
       version: input.version,
       product_id: input.productId,
+      product_name: input.productName ?? null,
+      billing_unit: input.billingUnit ?? null,
+      volume: input.volume ?? null,
       group_code: input.groupCode ?? null,
       group_title: input.groupTitle ?? null,
       measurements: input.measurements,
@@ -111,5 +134,13 @@ export async function uploadSurveyFieldEventRequest(input: {
       accuracy: input.accuracy,
       captured_at: input.capturedAt,
     }),
+  });
+}
+
+export async function deleteSurveyPhotoRequest(input: {
+  surveyId: number; photoKey: string | number; idempotencyKey: string;
+}): Promise<MobileSurvey> {
+  return apiRequest<MobileSurvey>(`/surveys/${input.surveyId}/photos/${encodeURIComponent(input.photoKey)}`, {
+    method: 'DELETE', idempotencyKey: input.idempotencyKey,
   });
 }

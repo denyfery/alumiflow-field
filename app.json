@@ -35,7 +35,8 @@
           "imageWidth": 240,
           "resizeMode": "contain"
         }
-      ]
+      ],
+      "./plugins/with-short-cmake-paths"
     ],
     "android": {
       "package": "com.alumiflow.field",
@@ -47,7 +48,8 @@
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/branding/adaptive-icon.png",
-        "backgroundColor": "#0F766E",
+        "backgroundColor": "#133F3E",
+        "backgroundImage": "./assets/branding/adaptive-background.png",
         "monochromeImage": "./assets/branding/adaptive-monochrome.png"
       }
     },

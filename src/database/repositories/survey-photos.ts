@@ -90,13 +90,14 @@ export async function replaceServerSurveyPhotos(surveyId: number, photos: Mobile
       `INSERT INTO survey_photos (
         local_uuid, server_id, survey_id, category, original_name, caption,
         local_uri, remote_url, mime, sync_status, last_error, created_at, local_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, 'uploaded', NULL, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'uploaded', NULL, ?, ?)`,
       localUuid,
       photo.id,
       surveyId,
       photo.category,
       photo.original_name,
       photo.caption,
+      photo.local_uri ?? null,
       photo.url,
       photo.created_at,
       now,
@@ -127,7 +128,7 @@ export async function markSurveyPhotoUploaded(input: {
   const db = await getDatabase();
   await db.runAsync(
     `UPDATE survey_photos
-        SET server_id = ?, remote_url = ?, local_uri = NULL,
+        SET server_id = ?, remote_url = ?,
             sync_status = 'uploaded', last_error = NULL, local_updated_at = ?
       WHERE local_uuid = ?`,
     input.serverId,

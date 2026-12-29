@@ -3,6 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import {
   completeSurveyRequest,
   deleteSurveyItemRequest,
+  deleteSurveyPhotoRequest,
   startSurveyRequest,
   surveyDetailRequest,
   upsertSurveyItemRequest,
@@ -20,7 +21,6 @@ import {
 import type { QueuedOperationRow } from '@/sync/queue';
 import type { MobileProfile } from '@/types/api';
 import { getSurveyPhoto, markSurveyPhotoStatus, markSurveyPhotoUploaded } from '@/database/repositories/survey-photos';
-import { deleteLocalPhotoFile } from '@/surveys/photos';
 import { markFieldEventFailed, markFieldEventUploaded } from '@/database/repositories/field-events';
 
 type QueuePayload = Record<string, unknown>;
@@ -71,7 +71,10 @@ async function processSurveyQueueInternal(
             mobileUuid: String(payload.mobileUuid),
             version: Number(payload.version),
             idempotencyKey: operation.idempotency_key,
-            productId: Number(payload.productId),
+            productId: nullableNumber(payload.productId),
+            productName: nullableString(payload.productName),
+            billingUnit: nullableString(payload.billingUnit),
+            volume: nullableNumber(payload.volume),
             groupCode: nullableString(payload.groupCode),
             groupTitle: nullableString(payload.groupTitle),
             measurements: (payload.measurements ?? {}) as Record<string, string | number>,
@@ -86,6 +89,9 @@ async function processSurveyQueueInternal(
             version: Number(payload.version),
             idempotencyKey: operation.idempotency_key,
           });
+          break;
+        case 'survey.photo.delete':
+          await deleteSurveyPhotoRequest({ surveyId: Number(payload.surveyId), photoKey: String(payload.photoKey), idempotencyKey: operation.idempotency_key });
           break;
         case 'survey.photo.upload': {
           const mobileUuid = String(payload.mobileUuid);
@@ -117,7 +123,6 @@ async function processSurveyQueueInternal(
             caption: photo.caption,
           });
           const serverPhoto = serverSurvey.photos.find((item) => item.mobile_uuid === mobileUuid);
-          await deleteLocalPhotoFile(photo.local_uri);
           await markSurveyPhotoUploaded({
             localUuid: mobileUuid,
             serverId: serverPhoto?.id ?? null,

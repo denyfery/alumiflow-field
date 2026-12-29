@@ -13,6 +13,7 @@ type SyncContextValue = {
   status: SyncStatus;
   connectivity: ConnectivityState;
   lastSyncAt: string | null;
+  revision: number;
   pendingCount: number;
   error: string | null;
   syncNow: () => Promise<void>;
@@ -21,9 +22,10 @@ type SyncContextValue = {
 const SyncContext = createContext<SyncContextValue | null>(null);
 
 export function SyncProvider({ children }: { children: React.ReactNode }) {
-  const { status: sessionStatus, profile, invalidateSession, refreshProfile } = useSession();
+  const { status: sessionStatus, profile, offlineSession, invalidateSession, refreshProfile } = useSession();
   const connectivity = useConnectivity();
   const [status, setStatus] = useState<SyncStatus>('idle');
+  const [revision, setRevision] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -55,8 +57,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       if (!profile) return;
       const result = await runFieldSync(profile);
       setLastSyncAt(result.serverTime);
+      setRevision(value => value + 1);
       setPendingCount(result.pendingCount);
-      if (result.profileChanged) {
+      if (result.profileChanged || offlineSession) {
         await refreshProfile();
       }
       setError(result.notice);
@@ -77,7 +80,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     } finally {
       syncingRef.current = false;
     }
-  }, [sessionStatus, profile, connectivity, invalidateSession, refreshProfile, refreshLocalState]);
+  }, [sessionStatus, profile, offlineSession, connectivity, invalidateSession, refreshProfile, refreshLocalState]);
 
   const syncNowRef = useRef(syncNow);
 
@@ -107,8 +110,8 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   }, [sessionStatus]);
 
   const value = useMemo<SyncContextValue>(
-    () => ({ status, connectivity, lastSyncAt, pendingCount, error, syncNow }),
-    [status, connectivity, lastSyncAt, pendingCount, error, syncNow],
+    () => ({ status, connectivity, lastSyncAt, revision, pendingCount, error, syncNow }),
+    [status, connectivity, lastSyncAt, revision, pendingCount, error, syncNow],
   );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;

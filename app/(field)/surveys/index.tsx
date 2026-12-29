@@ -1,11 +1,18 @@
-import { useCallback, useState } from 'react';
-import { router, useFocusEffect } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFieldClock } from '@/hooks/use-field-clock';
+import { formatFieldTime } from '@/ui/field-tasks';
+import { FieldFormScrollView, FieldKeyboardViewport } from '@/components/field-keyboard';
+import { useFieldStyles } from '@/ui/theme-provider';
+import { groupAssignments } from '@/utils/assignments';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as Crypto from 'expo-crypto';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { createSurveyRequest, searchSurveyCustomers, type SurveyCustomerChoice } from '@/api/surveys';
 import { useSession } from '@/auth/session-provider';
 import { FieldIcon } from '@/components/field-icon';
-import { EmptyState, FieldErrorCard, FieldHeader, LoadingCards, SectionHeading, StatusPill, SyncStatusCard } from '@/components/field-ui';
-import { listSurveys } from '@/database/repositories/surveys';
+import { EmptyState, FieldActionButton, FieldErrorCard, FieldHeader, LoadingCards, SectionHeading, StatusPill, SyncStatusCard } from '@/components/field-ui';
+import { getSurvey, listSurveys } from '@/database/repositories/surveys';
 import { useFieldI18n } from '@/i18n/use-field-i18n';
 import { useSync } from '@/sync/sync-provider';
 import { fieldTheme } from '@/ui/theme';
@@ -13,10 +20,15 @@ import { useFieldTheme } from '@/ui/theme-provider';
 import type { MobileSurvey } from '@/types/api';
 
 export default function SurveyListScreen() {
+ const styles=useFieldStyles(base_styles);
+
+  const createParams=useLocalSearchParams<{create?:string}>();
   const theme = useFieldTheme();
   const { profile } = useSession();
   const { t, formatDate, statusLabel } = useFieldI18n();
-  const { error } = useSync();
+  const { error, revision, connectivity, syncNow } = useSync();
+  const clock = useFieldClock(revision);
+  const [creating, setCreating] = useState(false);
   const [surveys, setSurveys] = useState<MobileSurvey[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -28,15 +40,26 @@ export default function SurveyListScreen() {
 
   useFocusEffect(useCallback(() => {
     load().catch(() => setLoading(false));
-  }, [load]));
+  }, [load, revision]));
 
+  useEffect(()=>{
+    if(createParams.create==='1'&&profile?.user.role==='owner'&&['surveys.view','surveys.update','surveys.create','customers.view'].every(p=>profile.permissions.includes(p)))setCreating(true);
+  },[createParams.create,profile]);
   if (!profile) return null;
 
-  const todayKey = localDateKey();
-  const active = surveys.filter((survey) => survey.status !== 'completed');
-  const today = active.filter((survey) => survey.status === 'in_progress' || survey.survey_date.slice(0, 10) === todayKey);
-  const todayIds = new Set(today.map((survey) => survey.id));
-  const upcoming = active.filter((survey) => !todayIds.has(survey.id));
+  const canCreate = profile.user.role === 'owner' &&
+    ['surveys.view', 'surveys.update', 'surveys.create', 'customers.view'].every(permission => profile.permissions.includes(permission));
+
+  if (creating && canCreate) return <CreateSurveyForm online={connectivity === 'online'}
+    onBack={() => setCreating(false)} onCreated={async id => {
+      await syncNow();
+      const cached = await getSurvey(profile, id);
+      await load();
+      setCreating(false);
+      if (cached) router.push({ pathname: '/surveys/[id]', params: { id: String(id) } });
+    }} />;
+
+  const { active, today, overdue, upcoming, unscheduled } = groupAssignments(surveys, item => item.survey_date, clock.today, clock.timeZone);
   const completed = surveys.filter((survey) => survey.status === 'completed').slice(-8).reverse();
 
   return (
@@ -51,10 +74,12 @@ export default function SurveyListScreen() {
 
         <View style={styles.summaryLine}>
           <Text style={[styles.summaryStrong, { color: theme.colors.primary }]}>{active.length} {t('active')}</Text>
-          <Text style={styles.summaryDot}>•</Text>
+          <Text style={styles.summaryDot}>â€¢</Text>
           <Text style={styles.summaryText}>{today.length === 1 ? t('1 survey today') : t('{count} surveys today', { count: today.length })}</Text>
         </View>
 
+        {canCreate && <FieldActionButton label={profile.user.locale === 'en' ? 'Create survey' : 'Buat survei'}
+          onPress={() => setCreating(true)} />}
         <SyncStatusCard compact onSynced={load} />
         <FieldErrorCard error={error} />
 
@@ -70,6 +95,12 @@ export default function SurveyListScreen() {
               <SurveyCard key={survey.id} survey={survey} t={t} formatDate={formatDate} statusLabel={statusLabel} featured />
             ))}
 
+            {overdue.length > 0 ? (
+              <>
+                <SectionHeading title={t('Overdue schedule')} caption={t('Past assignments that still need attention.')} />
+                {overdue.map(survey => <SurveyCard key={survey.id} survey={survey} t={t} formatDate={formatDate} statusLabel={statusLabel} />)}
+              </>
+            ) : null}
             {upcoming.length > 0 ? (
               <>
                 <SectionHeading title={t('Upcoming')} caption={t('Scheduled work after today.')} />
@@ -78,6 +109,12 @@ export default function SurveyListScreen() {
                 ))}
               </>
             ) : null}
+
+            {unscheduled.length > 0 && <>
+              <SectionHeading title={t('Unscheduled')} />
+              {unscheduled.map(survey => <SurveyCard key={survey.id} survey={survey}
+                t={t} formatDate={formatDate} statusLabel={statusLabel} />)}
+            </>}
 
             {active.length === 0 && completed.length === 0 ? (
               <EmptyState
@@ -98,7 +135,7 @@ export default function SurveyListScreen() {
                     >
                       <View style={{ flex: 1 }}>
                         <Text style={styles.number}>{survey.survey_number}</Text>
-                        <Text style={styles.completedMeta}>{survey.customer?.name ?? '-'} · {formatDate(survey.survey_date)}</Text>
+                        <Text style={styles.completedMeta}>{survey.customer?.name ?? '-'} Â· {formatDate(survey.survey_date)}</Text>
                       </View>
                       <StatusPill status="completed" label={statusLabel('completed')} />
                       <FieldIcon name="chevron-right" size={16} color={fieldTheme.colors.textSoft} />
@@ -114,6 +151,139 @@ export default function SurveyListScreen() {
   );
 }
 
+function CreateSurveyForm({ online, onBack, onCreated }: {
+  online: boolean;
+  onBack: () => void;
+  onCreated: (id: number) => Promise<void>;
+}) {
+ const styles=useFieldStyles(base_styles);
+
+  const createParams=useLocalSearchParams<{create?:string}>();
+  const theme = useFieldTheme();
+  const { profile } = useSession();
+  const english = profile?.user.locale === 'en';
+  const label = (id: string, en: string) => english ? en : id;
+  const [query, setQuery] = useState('');
+  const [choices, setChoices] = useState<SurveyCustomerChoice[]>([]);
+  const [customer, setCustomer] = useState<SurveyCustomerChoice | null>(null);
+  const [newCustomer, setNewCustomer] = useState(false);
+  const [name, setName] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const canAddCustomer = profile?.permissions.includes('customers.create');
+  const choosing = !customer && !newCustomer;
+  const ready = Boolean(customer || (newCustomer && name.trim()));
+  const [address, setAddress] = useState('');
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const retry = useRef<{ body: string; key: string } | null>(null);
+  const [savedId, setSavedId] = useState<number | null>(null);
+  const inputStyle = { borderWidth: 1, borderColor: theme.colors.borderStrong, backgroundColor: theme.colors.surface,
+    color: theme.colors.text, borderRadius: 12, padding: 12, minHeight: 48 };
+
+  useEffect(() => {
+    if (!online || !choosing) return;
+    let active = true;
+    setChoices([]);
+    setLoading(true);
+    setError(null);
+    const timer = setTimeout(() => {
+      searchSurveyCustomers(query).then(result => {
+        if (active) setChoices(result.customers);
+      }).catch((failure: unknown) => {
+        if (active) setError(failure instanceof Error ? failure.message : 'Gagal memuat pelanggan.');
+      }).finally(() => { if (active) setLoading(false); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query, online, choosing]);
+
+  async function save() {
+    if (!ready || saving || !online) return;
+    setSaving(true);
+    setError(null);
+    try {
+      let id = savedId;
+      if (id === null) {
+        const selection = customer ? { customer_id: customer.id }
+          : { new_customer: { name: name.trim(), whatsapp: whatsapp.trim() || null } };
+        const data = { ...selection, address: address.trim() || null, notes: notes.trim() || null };
+        const body = JSON.stringify(data);
+        if (retry.current?.body !== body) retry.current = { body, key: Crypto.randomUUID() };
+        const survey = await createSurveyRequest(data, retry.current.key);
+        id = survey.id;
+        setSavedId(id);
+      }
+      await onCreated(id);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : label('Gagal menyimpan survei.', 'Could not save the survey.'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <SafeAreaView style={styles.safeArea}>
+    <FieldKeyboardViewport><FieldFormScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <FieldHeader title={choosing ? label('Ukur untuk siapa?', 'Who are we measuring for?') : label('Buat survei', 'Create survey')} subtitle={label('Survei hari ini akan ditugaskan ke akun Anda.', 'Todayâ€™s survey will be assigned to you.')}
+        onBack={onBack} backLabel={label('Survey Saya', 'My Surveys')} />
+      {!online && <FieldErrorCard error={label('Sambungkan internet untuk membuat survei.', 'Connect to the internet to create a survey.')} />}
+      {choosing ? <>
+        <SectionHeading title={label('Pilih pelanggan', 'Choose customer')} caption={label('Cari berdasarkan nama pelanggan.', 'Search by customer name.')} />
+        <View style={[styles.customerSearch, { borderColor: theme.colors.borderStrong, backgroundColor: theme.colors.surface }]}>
+          <FieldIcon name="search" size={20} color={theme.colors.textMuted} />
+          <TextInput accessibilityLabel={label('Cari pelanggan', 'Search customers')} placeholder={label('Contoh: Budi', 'Example: Alex')}
+            placeholderTextColor={theme.colors.textMuted} value={query} onChangeText={setQuery} editable={online}
+            maxLength={150} style={[styles.customerSearchInput, { color: theme.colors.text }]} />
+          {query.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel={label('Hapus pencarian', 'Clear search')}
+            hitSlop={8} onPress={() => setQuery('')} style={styles.searchClear}>
+            <Text style={{ color: theme.colors.primaryStrong, fontWeight: '700' }}>{label('Hapus', 'Clear')}</Text>
+          </Pressable>}
+        </View>
+        {online && canAddCustomer && <FieldActionButton variant="secondary" label={label('+ Pelanggan baru', '+ New customer')}
+          onPress={() => { setNewCustomer(true); setName(query.trim()); setAddress(''); setWhatsapp(''); setError(null); }} />}
+        {online && loading && <LoadingCards count={2} />}
+        {online && !loading && !error && choices.length === 0 &&
+          <EmptyState title={label('Pelanggan tidak ditemukan', 'No customers found')}
+            message={canAddCustomer ? label('Coba nama lain atau tambah pelanggan baru.', 'Try another name or add a new customer.')
+              : label('Coba ejaan atau nama lain.', 'Try a different spelling or name.')} />}
+        {online && choices.length > 0 && <View style={styles.completedList}>
+          {choices.map(choice => <Pressable key={choice.id} accessibilityRole="button"
+            onPress={() => { setCustomer(choice); setAddress(choice.address ?? ''); }}
+            style={({ pressed }) => [styles.completedRow, pressed && styles.cardPressed]}>
+            <View style={styles.customerResultText}>
+              <Text style={styles.number}>{choice.name}</Text>
+              {choice.address ? <Text numberOfLines={2} style={styles.completedMeta}>{choice.address}</Text> : null}
+            </View>
+            <FieldIcon name="chevron-right" size={18} color={theme.colors.textMuted} />
+          </Pressable>)}
+        </View>}
+      </> : <>
+        <SectionHeading title={newCustomer ? label('Pelanggan baru', 'New customer') : label('Pelanggan', 'Customer')}
+          caption={customer?.name ?? label('Data pelanggan tersimpan saat survei disimpan.', 'The customer is saved with the survey.')} />
+        {savedId === null && <FieldActionButton variant="secondary" label={label('Kembali ke pencarian', 'Back to search')}
+          disabled={saving} onPress={() => { setCustomer(null); setNewCustomer(false); setError(null); }} />}
+        {newCustomer && <>
+          <Text>{label('Nama pelanggan *', 'Customer name *')}</Text>
+          <TextInput accessibilityLabel={label('Nama pelanggan', 'Customer name')} value={name} onChangeText={setName}
+            editable={!saving && savedId === null} maxLength={150} style={inputStyle} />
+          <Text>{label('WhatsApp (opsional)', 'WhatsApp (optional)')}</Text>
+          <TextInput accessibilityLabel="WhatsApp" value={whatsapp} onChangeText={setWhatsapp} keyboardType="phone-pad"
+            editable={!saving && savedId === null} maxLength={30} style={inputStyle} />
+        </>}
+        <Text>{label('Alamat lokasi', 'Site address')}</Text>
+        <TextInput accessibilityLabel={label('Alamat lokasi', 'Site address')} value={address} onChangeText={setAddress}
+          editable={!saving && savedId === null} maxLength={2000} style={inputStyle} />
+        <Text>{label('Catatan survei', 'Survey notes')}</Text>
+        <TextInput accessibilityLabel={label('Catatan survei', 'Survey notes')} value={notes} onChangeText={setNotes}
+          editable={!saving && savedId === null} maxLength={3000} style={inputStyle} multiline />
+      </>}
+      <FieldErrorCard error={error} />
+      {!choosing && <FieldActionButton label={saving ? label('Menyimpanâ€¦', 'Savingâ€¦') : savedId ? label('Buka survei', 'Open survey') : label('Simpan survei', 'Save survey')}
+        disabled={!online || !ready || saving} onPress={() => { void save(); }} />}
+    </FieldFormScrollView></FieldKeyboardViewport>
+  </SafeAreaView>;
+}
+
 function SurveyCard({
   survey,
   t,
@@ -127,6 +297,9 @@ function SurveyCard({
   statusLabel: (status: string) => string;
   featured?: boolean;
 }) {
+ const styles=useFieldStyles(base_styles);
+
+  const createParams=useLocalSearchParams<{create?:string}>();
   const theme = useFieldTheme();
 
   return (
@@ -145,7 +318,7 @@ function SurveyCard({
 
       <View style={styles.infoRow}>
         <FieldIcon name="calendar" size={15} color={theme.colors.primary} />
-        <Text style={[styles.schedule, { color: theme.colors.primary }]}>{formatDate(survey.survey_date)}{survey.scheduled_time ? ` · ${survey.scheduled_time}` : ''}</Text>
+        <Text style={[styles.schedule, { color: theme.colors.primary }]}>{formatDate(survey.survey_date)}{survey.scheduled_time ? ` Â· ${formatFieldTime(survey.scheduled_time)}` : ''}</Text>
       </View>
       <View style={styles.infoRowTop}>
         <FieldIcon name="map-pin" size={15} color={fieldTheme.colors.textSoft} />
@@ -160,14 +333,12 @@ function SurveyCard({
   );
 }
 
-function localDateKey(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${now.getFullYear()}-${month}-${day}`;
-}
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
+  customerSearch: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, gap: 10 },
+  customerSearchInput: { flex: 1, minHeight: 48, fontSize: 16 },
+  searchClear: { minHeight: 44, justifyContent: 'center' },
+  customerResultText: { flex: 1, minWidth: 0 },
   safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
   container: { padding: 20, gap: 14, paddingBottom: 44 },
   summaryLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginTop: -1 },
