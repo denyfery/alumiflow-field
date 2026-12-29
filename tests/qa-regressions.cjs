@@ -282,12 +282,203 @@ test('real SQLite: deleting an unsynced photo cancels upload but queues remote c
 });
 
 
+const { createSyncScheduler, isTransientStatus } = load('src/sync/scheduler.ts');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('reconnect during an upload coalesces resume, push and manual sync into one follow-up', async () => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const worker = createSyncScheduler(async () => {
+    if (++calls === 1) { await wait; return 'retry'; }
+    return 'done';
+  });
+  worker.setActive(true);
+  await settle();
+  worker.setActive(false);
+  worker.setActive(true);
+  const requests = [worker.request(), worker.request()];
+  assert.equal(calls, 1);
+  release();
+  await Promise.all(requests);
+  assert.equal(calls, 2);
+  worker.dispose();
+});
+
+test('retry delay grows to one minute, pauses in background and cancels on logout', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  const worker = createSyncScheduler(async () => { calls++; return 'retry'; });
+  worker.setActive(true);
+  await settle();
+  for (const delay of [3000, 6000, 12000, 24000, 48000, 60000, 60000]) {
+    const before = calls;
+    t.mock.timers.tick(delay - 1);
+    await settle();
+    assert.equal(calls, before);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(calls, before + 1);
+  }
+  worker.setActive(false);
+  t.mock.timers.tick(120000);
+  await settle();
+  assert.equal(calls, 8);
+  worker.setActive(true);
+  await settle();
+  assert.equal(calls, 9);
+  worker.dispose();
+  t.mock.timers.tick(120000);
+  worker.setActive(true);
+  await worker.request();
+  assert.equal(calls, 9);
+});
+
+test('manual sync preempts backoff and validation, permission and version errors stop retrying', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const status of [401,402,403,409,422,429]) assert.equal(isTransientStatus(status), false);
+  let calls = 0;
+  const worker = createSyncScheduler(async () => ++calls === 1 ? 'retry' : 'blocked');
+  worker.setActive(true);
+  await settle();
+  await worker.request();
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(calls, 2);
+  worker.dispose();
+});
+
+test('SQLite replays five queued changes in order after network and server failure without duplicating writes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await surveyFixture();
+  class ApiError extends Error { constructor(status) { super('temporary'); this.status = status; } }
+  const applied = new Map();
+  const attempts = [];
+  const { processSurveyQueue } = load('src/sync/survey-operations.ts', {
+    '@/sync/scheduler': { isTransientStatus }, '@/api/client': { ApiError },
+    'expo-file-system/legacy': {}, '@/database/repositories/survey-photos': {},
+    '@/database/repositories/field-events': {}, '@/sync/queue': f.queue,
+    '@/api/surveys': { upsertSurveyItemRequest: async ({mobileUuid, idempotencyKey}) => {
+      attempts.push(mobileUuid);
+      applied.set(idempotencyKey, mobileUuid);
+      // The server accepted the write but its response was lost.
+      if (attempts.length === 1) throw new ApiError(0);
+      if (attempts.length === 2) throw new ApiError(503);
+    } },
+  });
+  let finished;
+  const worker = createSyncScheduler(async () => {
+    try { await processSurveyQueue(f.profile); return 'done'; }
+    catch (error) { return isTransientStatus(error.status) ? 'retry' : 'blocked'; }
+    finally { finished(); }
+  });
+  try {
+    for (let i = 1; i <= 5; i++) {
+      await f.queue.enqueueOperation(f.profile, { resourceType: 'survey_item', resourceUuid: String(i),
+        action: 'survey.item.upsert', payload: { surveyId: 1, version: i, mobileUuid: String(i), quantity: 1 } });
+    }
+    for (const delay of [0, 3000, 6000]) {
+      const pass = new Promise(resolve => { finished = resolve; });
+      if (!delay) worker.setActive(true);
+      else t.mock.timers.tick(delay);
+      await pass;
+      await settle();
+      if (delay < 6000) {
+        const rows = await f.queue.listQueuedOperations(f.profile);
+        assert.equal(rows.length, 5);
+        assert.equal(rows[0].status, 'pending');
+      }
+    }
+    assert.deepEqual(attempts, ['1','1','1','2','3','4','5']);
+    assert.deepEqual([...applied.values()], ['1','2','3','4','5']);
+    assert.equal(await f.queue.getPendingOperationCount(f.profile), 0);
+  } finally { worker.dispose(); f.sqlite.close(); }
+});
+
+test('API aborts a stalled sync and reports a retryable transport failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(global, 'fetch', async (_, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('timeout')));
+  }));
+  const { apiRequest } = load('src/api/client.ts', {
+    '@/auth/secure-storage': {}, '@/config/env': { env: { apiBaseUrl: 'https://example.test' } },
+  });
+  const pending = apiRequest('/sync/bootstrap', { authenticated: false });
+  t.mock.timers.tick(30000);
+  await assert.rejects(pending, err => err.status === 0 && isTransientStatus(err.status));
+});
+
+test('an installation photo remains queued on 503 and retries with the original key', async () => {
+  class ApiError extends Error { constructor(status) { super('service unavailable'); this.status = status; } }
+  const calls = [];
+  const states = [];
+  const { processInstallationQueue } = load('src/sync/installation-operations.ts', {
+    '@/sync/scheduler': { isTransientStatus }, '@/api/client': { ApiError },
+    'expo-file-system/legacy': { EncodingType: { Base64: 'base64' }, readAsStringAsync: async () => 'photo' },
+    '@/database/repositories/installation-events': {}, '@/database/repositories/installation-issues': {},
+    '@/database/repositories/installation-photos': {
+      getInstallationPhoto: async () => ({ local_uri: 'file:///test.jpg', type: 'after' }),
+      markInstallationPhotoStatus: async (_, state) => states.push(state),
+      markInstallationPhotoUploaded: async ({serverId}) => states.push(serverId),
+    },
+    '@/sync/queue': {
+      listQueuedOperations: async () => [{ action: 'installation.photo.upload', operation_uuid: 'op',
+        resource_uuid: 'photo', payload_json: '{"installationId":5,"mobileUuid":"photo"}', idempotency_key: 'same' }],
+      markOperationProcessing: async () => {}, resetOperationPending: async () => states.push('pending'),
+      removeOperation: async () => states.push('removed'),
+    },
+    '@/api/installations': { uploadInstallationPhotoRequest: async data => {
+      calls.push(data.idempotencyKey);
+      if (calls.length === 1) throw new ApiError(503);
+      return {photos:[{ mobile_uuid: 'photo', id: 9 }]};
+    }},
+  });
+  await assert.rejects(processInstallationQueue({}), /service unavailable/);
+  await processInstallationQueue({});
+  assert.deepEqual(states, ['uploading', 'queued', 'pending', 'uploading', 9, 'removed']);
+  assert.deepEqual(calls, ['same', 'same']);
+});
+
+test('a late network probe cannot override a newer event and reachability recovers without a second event', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let networkEvent, appEvent, cleanup, resolveFirst;
+  let reads = 0;
+  const states = [];
+  const { useConnectivity } = load('src/hooks/use-connectivity.ts', {
+    'react': { useState: () => ['unknown', s => states.push(s)], useEffect: fn => { cleanup = fn(); } },
+    'react-native': { AppState: { currentState: 'active', addEventListener: (_, fn) => {
+      appEvent = fn; return { remove() {} };
+    } } },
+    'expo-network': {
+      getNetworkStateAsync: () => ++reads === 1 ? new Promise(resolve => { resolveFirst = resolve; })
+        : Promise.resolve({ isConnected: true, isInternetReachable: true }),
+      addNetworkStateListener: fn => { networkEvent = fn; return { remove() {} }; },
+    },
+  });
+  useConnectivity();
+  networkEvent({ isConnected: true, isInternetReachable: false });
+  resolveFirst({ isConnected: true });
+  await settle();
+  assert.deepEqual(states, ['offline']);
+  t.mock.timers.tick(3000);
+  await settle();
+  assert.deepEqual(states, ['offline', 'online']);
+  networkEvent({ isConnected: false });
+  appEvent('background');
+  t.mock.timers.tick(6000);
+  assert.equal(reads, 2);
+  appEvent('active');
+  await settle();
+  assert.equal(states.at(-1), 'online');
+  cleanup();
+});
+
 test('photo delete queue replays once and survives a temporary offline error',async()=>{
   class ApiError extends Error {constructor(status){super('offline');this.status=status;}}
   const operation={operation_uuid:'delete-op',resource_uuid:'photo',action:'survey.photo.delete',payload_json:JSON.stringify({surveyId:1,photoKey:42}),idempotency_key:'fixed-key'};
   const calls=[];let offline=true;
   const {processSurveyQueue}=load('src/sync/survey-operations.ts',{
-    '@/api/client':{ApiError},'expo-file-system/legacy':{},
+    '@/sync/scheduler':load('src/sync/scheduler.ts'),'@/api/client':{ApiError},'expo-file-system/legacy':{},
     '@/api/surveys':{deleteSurveyPhotoRequest:async payload=>{calls.push(payload);if(offline)throw new ApiError(0);}},
     '@/database/repositories/survey-photos':{},'@/database/repositories/field-events':{},
     '@/sync/queue':{listQueuedOperations:async()=>[operation],markOperationProcessing:async()=>{},
@@ -514,4 +705,44 @@ test('mascot rendering is explicitly bounded and delivery pauses before the meas
   const frame=loginGhostFrame({x:0,y:24,width,height:820},24,20);
   assert.equal(frame.y,48);assert.equal(frame.height,776);
  }
+});
+
+test('assignment watch only refreshes changed assignments and backs off on failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { watchAssignments } = load('src/sync/assignment-watch.ts');
+  let reads = 0, updates = 0;
+  const stop = watchAssignments('old', async () => {
+    reads++;
+    if (reads === 2) throw new Error('network');
+    return { revision: reads === 1 ? 'old' : 'new' };
+  }, async () => { updates++; });
+  for (const ms of [8000, 8000, 19999]) {
+    t.mock.timers.tick(ms);
+    await settle();
+    assert.equal(updates, 0);
+  }
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(updates, 1);
+  stop();
+  t.mock.timers.tick(60000);
+  assert.equal(reads, 3);
+});
+
+test('assignment watch aborts late responses after logout or backgrounding', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { watchAssignments } = load('src/sync/assignment-watch.ts');
+  let finish, signal, reads = 0, updates = 0;
+  const stop = watchAssignments('old', current => {
+    reads++;
+    signal = current;
+    return new Promise(resolve => { finish = resolve; });
+  }, async () => { updates++; });
+  t.mock.timers.tick(80000);
+  assert.equal(reads, 1);
+  stop();
+  assert.equal(signal.aborted, true);
+  finish({ revision: 'new' });
+  await settle();
+  assert.equal(updates, 0);
 });

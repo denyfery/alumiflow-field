@@ -31,7 +31,7 @@ export default function InstallationDetailScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const installationId = Number(params.id);
   const { profile } = useSession();
-  const { connectivity, syncNow, error: syncError } = useSync();
+  const { connectivity, revision, syncNow, error: syncError } = useSync();
   const { t, formatDate, formatDateTime, statusLabel, locationLabel, businessLabel } = useFieldI18n();
   const [installation, setInstallation] = useState<MobileInstallation | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -56,7 +56,7 @@ export default function InstallationDetailScreen() {
     if (!profile || !Number.isFinite(installationId)) return;
     setInstallation(await getInstallation(profile, installationId));
   }, [profile, installationId]);
-  useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load]));
+  useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load, revision]));
 
   if (!profile || !installation) {
     return <SafeAreaView style={styles.safeArea}><View style={styles.loadingWrap}><LoadingCards count={2} /></View></SafeAreaView>;

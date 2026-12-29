@@ -24,6 +24,7 @@ export type FieldSyncResult = {
   surveyCount: number;
   installationCount: number;
   productCount: number;
+  assignmentRevision?: string;
   profileChanged: boolean;
   notice: string | null;
 };
@@ -104,6 +105,7 @@ async function runFieldSyncLocked(profile: MobileProfile): Promise<FieldSyncResu
     surveyCount,
     installationCount,
     productCount,
+    assignmentRevision: bootstrap.assignment_revision,
     profileChanged,
     notice: notices.length > 0 ? notices.join(' ') : null,
   };

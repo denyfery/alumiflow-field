@@ -1,3 +1,4 @@
+import { isTransientStatus } from '@/sync/scheduler';
 import * as FileSystem from 'expo-file-system/legacy';
 import { ApiError } from '@/api/client';
 import {
@@ -144,21 +145,22 @@ async function processInstallationQueueInternal(
 
       await removeOperation(operation.operation_uuid);
     } catch (error) {
+      const transient = error instanceof ApiError && isTransientStatus(error.status);
       const message = error instanceof Error ? error.message : 'Installation sync operation failed.';
       if (operation.action === 'installation.photo.upload' && operation.resource_uuid) {
         await markInstallationPhotoStatus(
           operation.resource_uuid,
-          error instanceof ApiError && error.status === 0 ? 'queued' : 'failed',
-          error instanceof ApiError && error.status === 0 ? null : message,
+          transient ? 'queued' : 'failed',
+          transient ? null : message,
         );
       }
-      if (operation.action === 'installation.field_event' && operation.resource_uuid && !(error instanceof ApiError && error.status === 0)) {
+      if (operation.action === 'installation.field_event' && operation.resource_uuid && !transient) {
         await markInstallationEventFailed(operation.resource_uuid, message);
       }
-      if (operation.action === 'installation.issue.upsert' && operation.resource_uuid && !(error instanceof ApiError && error.status === 0)) {
+      if (operation.action === 'installation.issue.upsert' && operation.resource_uuid && !transient) {
         await markInstallationIssueFailed(operation.resource_uuid, message);
       }
-      if (error instanceof ApiError && error.status === 0) {
+      if (transient) {
         await resetOperationPending(operation.operation_uuid);
         throw error;
       }

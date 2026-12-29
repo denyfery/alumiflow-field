@@ -274,6 +274,8 @@ const id: Record<string, string> = {
   'Offline session active': 'Sesi offline aktif',
   'You can keep working with synced field data. Connect again before the offline session expires.': 'Kamu tetap bisa bekerja dengan data yang sudah tersinkron. Sambungkan kembali internet sebelum sesi offline berakhir.',
   'All data synced': 'Semua perubahan tersimpan',
+  'Retrying automatically…': 'Mencoba kembali otomatis…',
+  'Server unavailable. Changes are saved on this device.': 'Server belum merespons. Perubahan tersimpan di perangkat.',
   'Syncing changes…': 'Menyinkronkan perubahan…',
   'Sync needs attention': 'Sinkronisasi perlu diperiksa',
   '{count} changes waiting to sync': '{count} perubahan menunggu sinkron',

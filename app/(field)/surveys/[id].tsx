@@ -30,7 +30,7 @@ export default function SurveyDetailScreen() {
   const { profile } = useSession();
   const theme = useFieldTheme();
   const { t, formatDate, formatDateTime, statusLabel, locationLabel, businessLabel } = useFieldI18n();
-  const { connectivity, syncNow, error: syncError } = useSync();
+  const { connectivity, revision, syncNow, error: syncError } = useSync();
   const [priceRange, setPriceRange] = useState<{ surveyId: number; value: SurveyPriceRange | null } | null>(null);
   const [rangeBusy, setRangeBusy] = useState(false);
   const [rangeError, setRangeError] = useState<string | null>(null);
@@ -44,7 +44,7 @@ export default function SurveyDetailScreen() {
     setSurvey(await getSurvey(profile, surveyId));
   }, [profile, surveyId]);
 
-  useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load]));
+  useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load, revision]));
 
   const loadPriceRange = useCallback(async () => {
     const remote = await surveyDetailRequest(surveyId);

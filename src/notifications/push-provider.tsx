@@ -6,7 +6,6 @@ import { Alert } from 'react-native';
 import { useSession } from '@/auth/session-provider';
 import { getInstallationByPublicId } from '@/database/repositories/installations';
 import { getSurveyByPublicId } from '@/database/repositories/surveys';
-import { useConnectivity } from '@/hooks/use-connectivity';
 import { useFieldI18n } from '@/i18n/use-field-i18n';
 import { registerForAssignmentPushAsync, type PushRegistrationStatus } from '@/notifications/register';
 import { useSync } from '@/sync/sync-provider';
@@ -38,8 +37,7 @@ const PushContext = createContext<PushContextValue | null>(null);
 export function PushNotificationProvider({ children }: { children: React.ReactNode }) {
   const { status: sessionStatus, profile } = useSession();
   const { t } = useFieldI18n();
-  const connectivity = useConnectivity();
-  const { syncNow } = useSync();
+  const { connectivity, syncNow } = useSync();
   const [registrationStatus, setRegistrationStatus] = useState<PushContextValue['registrationStatus']>('idle');
   const [registrationError, setRegistrationError] = useState<string | null>(null);
   const registrationKeyRef = useRef<string | null>(null);
@@ -117,6 +115,15 @@ export function PushNotificationProvider({ children }: { children: React.ReactNo
         setRegistrationError(error instanceof Error ? error.message : 'Push notification unavailable.');
       });
   }, [sessionStatus, profile, connectivity, applyRegistrationResult, requestPermission, t]);
+
+  useEffect(() => {
+    if (sessionStatus !== 'authenticated') return;
+    const subscription = Notifications.addNotificationReceivedListener(notification => {
+      const resource = notification.request.content.data?.resource;
+      if (resource === 'survey' || resource === 'installation') void syncNow();
+    });
+    return () => subscription.remove();
+  }, [sessionStatus, syncNow]);
 
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {

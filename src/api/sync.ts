@@ -2,6 +2,10 @@ import * as Crypto from 'expo-crypto';
 import { apiRequest } from '@/api/client';
 import type { SyncBootstrapResponse, SyncCheckpointResponse } from '@/types/api';
 
+export function assignmentRevisionRequest(signal: AbortSignal) {
+  return apiRequest<{ revision: string }>('/sync/revision', { signal });
+}
+
 export async function syncBootstrapRequest(): Promise<SyncBootstrapResponse> {
   return apiRequest<SyncBootstrapResponse>('/sync/bootstrap');
 }
