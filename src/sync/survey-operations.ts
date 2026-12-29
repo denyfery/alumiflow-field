@@ -1,3 +1,4 @@
+import { isTransientStatus } from '@/sync/scheduler';
 import { ApiError } from '@/api/client';
 import * as FileSystem from 'expo-file-system/legacy';
 import {
@@ -161,20 +162,21 @@ async function processSurveyQueueInternal(
 
       await removeOperation(operation.operation_uuid);
     } catch (error) {
+      const transient = error instanceof ApiError && isTransientStatus(error.status);
       const message = error instanceof Error ? error.message : 'Operasi survey gagal disinkronkan.';
       if (operation.action === 'survey.photo.upload' && operation.resource_uuid) {
         await markSurveyPhotoStatus(
           operation.resource_uuid,
-          error instanceof ApiError && error.status === 0 ? 'queued' : 'failed',
-          error instanceof ApiError && error.status === 0 ? null : message,
+          transient ? 'queued' : 'failed',
+          transient ? null : message,
         );
       }
 
-      if (operation.action === 'survey.field_event' && operation.resource_uuid && !(error instanceof ApiError && error.status === 0)) {
+      if (operation.action === 'survey.field_event' && operation.resource_uuid && !transient) {
         await markFieldEventFailed(operation.resource_uuid, message);
       }
 
-      if (error instanceof ApiError && error.status === 0) {
+      if (transient) {
         await resetOperationPending(operation.operation_uuid);
         throw error;
       }

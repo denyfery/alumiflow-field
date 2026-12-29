@@ -1,11 +1,11 @@
 import * as Network from 'expo-network';
 import { AppState } from 'react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export type ConnectivityState = 'unknown' | 'online' | 'offline';
 
 function resolveState(state: Network.NetworkState): ConnectivityState {
-  if (state.isConnected === false) return 'offline';
+  if (state.isConnected === false || state.isInternetReachable === false) return 'offline';
   if (state.isConnected === true) return 'online';
 
   return 'unknown';
@@ -22,43 +22,42 @@ export async function getCurrentConnectivityState(): Promise<ConnectivityState> 
 export function useConnectivity(): ConnectivityState {
   const [connectivity, setConnectivity] = useState<ConnectivityState>('unknown');
 
-  const refreshConnectivity = useCallback(async () => {
-    setConnectivity(await getCurrentConnectivityState());
-  }, []);
-
   useEffect(() => {
     let mounted = true;
-
-    getCurrentConnectivityState().then((state) => {
-      if (mounted) setConnectivity(state);
-    });
+    let generation = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function update(state: ConnectivityState) {
+      if (!mounted) return;
+      clearTimeout(timer);
+      setConnectivity(state);
+      if (state !== 'online' && AppState.currentState === 'active') {
+        timer = setTimeout(refresh, 3000);
+      }
+    }
+    async function refresh() {
+      const id = ++generation;
+      const state = await getCurrentConnectivityState();
+      if (id === generation) update(state);
+    }
+    void refresh();
 
     const networkSubscription = Network.addNetworkStateListener((state) => {
-      if (mounted) setConnectivity(resolveState(state));
+      generation++;
+      update(resolveState(state));
     });
 
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        refreshConnectivity().catch(() => undefined);
-      }
+      clearTimeout(timer);
+      if (nextState === 'active') void refresh();
     });
 
     return () => {
       mounted = false;
+      clearTimeout(timer);
       networkSubscription.remove();
       appStateSubscription.remove();
     };
-  }, [refreshConnectivity]);
-
-  useEffect(() => {
-    if (connectivity === 'online') return;
-
-    const timer = setInterval(() => {
-      refreshConnectivity().catch(() => undefined);
-    }, 3000);
-
-    return () => clearInterval(timer);
-  }, [connectivity, refreshConnectivity]);
+  }, []);
 
   return connectivity;
 }

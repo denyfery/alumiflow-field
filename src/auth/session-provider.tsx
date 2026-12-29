@@ -1,3 +1,4 @@
+import { isTransientStatus } from '@/sync/scheduler';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { loginRequest, logoutRequest, meRequest, updateLocaleRequest } from '@/api/auth';
@@ -91,7 +92,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           setStatus('authenticated');
         }
       } catch (requestError) {
-        if (requestError instanceof ApiError && requestError.status > 0) {
+        if (requestError instanceof ApiError && !isTransientStatus(requestError.status)) {
           await invalidateSession(requestError.message);
           return;
         }

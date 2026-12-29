@@ -55,8 +55,8 @@ export default function DiagnosticsScreen() {
           [t('Session mode'), offlineSession ? t('Offline cached') : t('Server verified')],
         ]} />
         <InfoGroup title={t('Synchronization')} rows={[
-          [t('Connection'), sync.connectivity === 'offline' ? t('Offline') : t('Online')],
-          [t('Status'), sync.status],
+          [t('Connection'), sync.connectivity === 'unknown' ? '—' : sync.connectivity === 'offline' ? t('Offline') : t('Online')],
+          [t('Status'), sync.status === 'retrying' ? t('Retrying automatically…') : sync.status],
           [t('Last sync'), sync.lastSyncAt ? formatDateTime(sync.lastSyncAt) : t('Never')],
           [t('Pending changes'), String(sync.pendingCount)],
           [t('Last error'), sync.error ? t('Needs attention') : '-'],

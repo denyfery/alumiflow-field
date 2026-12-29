@@ -142,9 +142,10 @@ export function SyncStatusCard({ compact = false, onSynced }: { compact?: boolea
 
   const offline = connectivity === 'offline' || status === 'offline';
   const syncing = status === 'syncing';
+  const retrying = status === 'retrying';
   const hasError = status === 'error' || Boolean(error);
 
-  const title = offline
+  const title = retrying ? t('Retrying automatically…') : offline
     ? t('Offline')
     : syncing
       ? t('Syncing changes…')
@@ -154,7 +155,7 @@ export function SyncStatusCard({ compact = false, onSynced }: { compact?: boolea
           ? t('{count} changes waiting to sync', { count: pendingCount })
           : t('All data synced');
 
-  const message = offline
+  const message = retrying ? t('Server unavailable. Changes are saved on this device.') : offline
     ? t('Your data stays safe on this device and will sync when connection returns.')
     : syncing
       ? t('Sending field changes and refreshing assignments.')
@@ -164,7 +165,7 @@ export function SyncStatusCard({ compact = false, onSynced }: { compact?: boolea
           ? t('Last synced {time}', { time: formatDateTime(lastSyncAt) })
           : t('Ready to sync your field data.');
 
-  const tone: FieldStatusTone = offline
+  const tone: FieldStatusTone = offline || retrying
     ? 'warning'
     : syncing
       ? 'info'

@@ -1,13 +1,16 @@
+import { assignmentRevisionRequest } from '@/api/sync';
+import { watchAssignments } from '@/sync/assignment-watch';
 import { AppState } from 'react-native';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { getSyncState } from '@/database/repositories/sync-state';
 import { useSession } from '@/auth/session-provider';
-import { getCurrentConnectivityState, useConnectivity, type ConnectivityState } from '@/hooks/use-connectivity';
+import { useConnectivity, type ConnectivityState } from '@/hooks/use-connectivity';
 import { runFieldSync } from '@/sync/engine';
 import { getPendingOperationCount } from '@/sync/queue';
+import { createSyncScheduler, isTransientStatus, type SyncOutcome } from '@/sync/scheduler';
 
-type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
+type SyncStatus = 'retrying' | 'idle' | 'syncing' | 'offline' | 'error';
 
 type SyncContextValue = {
   status: SyncStatus;
@@ -29,89 +32,116 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const syncingRef = useRef(false);
+  const assignmentRevision = useRef<string | undefined>(undefined);
+  const scheduler = useRef<ReturnType<typeof createSyncScheduler> | null>(null);
+  const sessionKey = sessionStatus === 'authenticated' && profile
+    ? profile.company.id + ':' + profile.user.id
+    : null;
+  const syncNow = useCallback(() => scheduler.current?.request() ?? Promise.resolve(), []);
 
-  const refreshLocalState = useCallback(async () => {
-    setLastSyncAt(await getSyncState('last_sync_at'));
-    setPendingCount(await getPendingOperationCount(profile));
-  }, [profile]);
-
-  const syncNow = useCallback(async () => {
-    if (sessionStatus !== 'authenticated') return;
-    if (syncingRef.current) return;
-
-    if (connectivity !== 'online') {
-      const currentConnectivity = await getCurrentConnectivityState();
-      if (currentConnectivity === 'offline') {
-        setStatus('offline');
-        await refreshLocalState();
-        return;
-      }
-    }
-
-    syncingRef.current = true;
+  const run = async (current: () => boolean): Promise<SyncOutcome> => {
+    if (!profile || !current()) return 'blocked';
     setStatus('syncing');
     setError(null);
-
     try {
-      if (!profile) return;
       const result = await runFieldSync(profile);
+      if (!current()) return 'blocked';
+      assignmentRevision.current = result.assignmentRevision;
       setLastSyncAt(result.serverTime);
       setRevision(value => value + 1);
       setPendingCount(result.pendingCount);
-      if (result.profileChanged || offlineSession) {
-        await refreshProfile();
-      }
+      if (result.profileChanged || offlineSession) await refreshProfile();
+      if (!current()) return 'blocked';
       setError(result.notice);
       setStatus('idle');
-    } catch (syncError) {
-      if (syncError instanceof ApiError && [401, 402, 403].includes(syncError.status)) {
-        await invalidateSession(syncError.message);
-        setStatus('error');
-        setError(syncError.message);
-      } else if (syncError instanceof ApiError && syncError.status === 0) {
-        setStatus('offline');
-        setError(null);
-      } else {
-        setStatus('error');
-        setError(syncError instanceof Error ? syncError.message : 'Sinkronisasi gagal.');
+      return 'done';
+    } catch (failure) {
+      if (!current()) return 'blocked';
+      if (failure instanceof ApiError && [401, 402, 403].includes(failure.status)) {
+        await invalidateSession(failure.message);
+        return 'blocked';
       }
-      await refreshLocalState();
-    } finally {
-      syncingRef.current = false;
+      const retry = failure instanceof ApiError && isTransientStatus(failure.status);
+      setStatus(retry ? 'retrying' : 'error');
+      setError(failure instanceof Error ? failure.message : 'Sinkronisasi gagal.');
+      const count = await getPendingOperationCount(profile).catch(() => null);
+      if (current() && count !== null) setPendingCount(count);
+      return retry ? 'retry' : 'blocked';
     }
-  }, [sessionStatus, profile, offlineSession, connectivity, invalidateSession, refreshProfile, refreshLocalState]);
+  };
 
-  const syncNowRef = useRef(syncNow);
-
-  useEffect(() => {
-    syncNowRef.current = syncNow;
-  }, [syncNow]);
+  const latestRun = useRef(run);
+  useEffect(() => { latestRun.current = run; });
 
   useEffect(() => {
-    refreshLocalState().catch(() => undefined);
-  }, [refreshLocalState]);
-
-  useEffect(() => {
-    if (sessionStatus === 'authenticated' && connectivity === 'online') {
-      syncNowRef.current().catch(() => undefined);
-    } else if (connectivity === 'offline') {
-      setStatus('offline');
-    }
-  }, [sessionStatus, connectivity]);
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && sessionStatus === 'authenticated') {
-        syncNowRef.current().catch(() => undefined);
+    assignmentRevision.current = undefined;
+    setLastSyncAt(null);
+    setPendingCount(0);
+    setStatus('idle');
+    setError(null);
+    if (!sessionKey) return;
+    let mounted = true;
+    const current = () => mounted;
+    const worker = createSyncScheduler(async () => {
+      try {
+        return await latestRun.current(current);
+      } catch (failure) {
+        if (mounted) {
+          setError(failure instanceof Error ? failure.message : 'Sinkronisasi gagal.');
+          setStatus('error');
+        }
+        return 'blocked';
       }
     });
-    return () => subscription.remove();
-  }, [sessionStatus]);
+    scheduler.current = worker;
+    return () => {
+      mounted = false;
+      worker.dispose();
+      scheduler.current = null;
+    };
+  }, [sessionKey]);
 
+  useEffect(() => {
+    if (!profile || !sessionKey || status === 'syncing') return;
+    let mounted = true;
+    Promise.all([getSyncState('last_sync_at'), getPendingOperationCount(profile)])
+      .then(([time, count]) => {
+        if (!mounted) return;
+        setLastSyncAt(time);
+        setPendingCount(count);
+      }).catch(() => undefined);
+    return () => { mounted = false; };
+  }, [profile, sessionKey, connectivity, status]);
+
+  useEffect(() => {
+    const worker = scheduler.current;
+    if (!worker) return;
+    const update = (foreground: boolean) => worker.setActive(foreground && connectivity !== 'offline');
+    update(AppState.currentState === 'active');
+    const subscription = AppState.addEventListener('change', state => update(state === 'active'));
+    return () => subscription.remove();
+  }, [sessionKey, connectivity]);
+
+  useEffect(() => {
+    const baseline = assignmentRevision.current;
+    if (!sessionKey || !baseline || status !== 'idle' || connectivity === 'offline') return;
+    let stop: (() => void) | undefined;
+    const update = (state: string) => {
+      stop?.();
+      stop = state === 'active' ? watchAssignments(baseline, assignmentRevisionRequest, syncNow) : undefined;
+    };
+    update(AppState.currentState);
+    const subscription = AppState.addEventListener('change', update);
+    return () => {
+      subscription.remove();
+      stop?.();
+    };
+  }, [sessionKey, revision, status, connectivity, syncNow]);
+
+  const visibleStatus = connectivity === 'offline' ? 'offline' : status;
   const value = useMemo<SyncContextValue>(
-    () => ({ status, connectivity, lastSyncAt, revision, pendingCount, error, syncNow }),
-    [status, connectivity, lastSyncAt, revision, pendingCount, error, syncNow],
+    () => ({ status: visibleStatus, connectivity, lastSyncAt, revision, pendingCount, error, syncNow }),
+    [visibleStatus, connectivity, lastSyncAt, revision, pendingCount, error, syncNow],
   );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;

@@ -68,6 +68,7 @@ export type LoginResponse = MobileProfile & {
 };
 
 export type SyncBootstrapResponse = {
+  assignment_revision?: string;
   protocol_version: number;
   server_time: string;
   profile: Omit<MobileProfile, 'device'>;
