@@ -40,7 +40,7 @@
     ],
     "android": {
       "package": "com.alumiflow.field",
-      "versionCode": 11,
+      "versionCode": 12,
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
@@ -55,7 +55,7 @@
     },
     "ios": {
       "bundleIdentifier": "com.alumiflow.field",
-      "buildNumber": "11",
+      "buildNumber": "12",
       "config": {
         "usesNonExemptEncryption": false
       }
