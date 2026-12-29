@@ -1,0 +1,517 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const root = path.resolve(__dirname, '..');
+function load(file, mocks = {}) {
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const module = { exports: {} };
+  new Function('require', 'module', 'exports', code)(name => {
+    if (name in mocks) return mocks[name];
+    throw new Error(`Unexpected dependency: ${name}`);
+  }, module, module.exports);
+  return module.exports;
+}
+test('Android resolves development storage URLs through configured API host only', () => {
+  const { resolveServerAssetUrl } = load('src/api/assets.ts', { '@/config/env': { env: { apiBaseUrl: 'http://10.0.2.2:8000/api/mobile/v1' } } });
+  assert.equal(resolveServerAssetUrl('http://localhost:8000/storage/a.jpg'), 'http://10.0.2.2:8000/storage/a.jpg');
+  assert.equal(resolveServerAssetUrl('/storage/a.jpg'), 'http://10.0.2.2:8000/storage/a.jpg');
+  assert.equal(resolveServerAssetUrl('https://cdn.example.com/a.jpg'), 'https://cdn.example.com/a.jpg');
+});
+test('synced photos retain a durable local preview, including repeated offline sync', async () => {
+  const files = new Set(); let downloads = 0;
+  const { cacheServerPhotos } = load('src/sync/photo-cache.ts', {
+    'expo-file-system/legacy': { documentDirectory: 'file:///data/', makeDirectoryAsync: async()=>{}, getInfoAsync: async p=>({exists:files.has(p)}), downloadAsync: async(url,p)=>{ downloads++; files.add(p); return {status:200,uri:p}; }, deleteAsync:async p=>files.delete(p) },
+    '@/api/assets': { resolveServerAssetUrl: u=>u },
+  });
+  const profile={company:{id:129},user:{id:3}};
+  const photo={id:25,mobile_uuid:'uat-photo',url:'http://10.0.2.2:8000/storage/a.jpg'};
+  const first=await cacheServerPhotos(profile,'installations',25,[photo]);
+  assert.match(first[0].local_uri,/129\/3\/installations\/25\//);
+  const second=await cacheServerPhotos(profile,'installations',25,[photo]);
+  assert.equal(second[0].local_uri,first[0].local_uri); assert.equal(downloads,1);
+});
+test('past assignments are overdue, past in-progress work stays overdue, future stays upcoming', () => {
+  const { groupAssignments } = load('src/utils/assignments.ts', {'@/ui/field-tasks':load('src/ui/field-tasks.ts')});
+  const items=[{id:1,status:'scheduled',date:'2026-09-29'},{id:2,status:'scheduled',date:'2026-11-11'},{id:3,status:'scheduled',date:'2026-11-12'},{id:4,status:'in_progress',date:'2026-09-29'},{id:5,status:'completed',date:'2026-09-29'}];
+  const groups=groupAssignments(items,i=>i.date,'2026-11-11');
+  assert.deepEqual(groups.overdue.map(i=>i.id),[1,4]); assert.deepEqual(groups.today.map(i=>i.id),[2]); assert.deepEqual(groups.upcoming.map(i=>i.id),[3]);
+});
+test('field groups local calendar days exactly once and grades overdue active work', () => {
+  const { calendarKey, formatFieldTime, groupFieldTasks, overdueDays, overdueTone, scheduleDate } = load('src/ui/field-tasks.ts');
+  const task = (id, date, status = 'scheduled', time = '08.00', extra = {}) => ({ id, date, status, time, ...extra });
+  const today = '2026-11-19';
+  const items = [
+    task(1, '2026-11-08', 'in_progress'), task(2, today), task(3, '2026-11-18', 'on_hold'),
+    task(4, '2026-11-08', 'completed'), task(5, '2026-11-08', 'cancelled'),
+    task(6, '2026-11-20'), task(7, ''), task(8, today, 'in_progress', '10.00'),
+    task(9, today, 'completed', '06.00'), task(10, today, 'cancelled'), task(11, ''),
+    task(12, '2026-11-21'), task(13, '2026-11-20', 'scheduled', '07.00'),
+  ];
+  const groups = groupFieldTasks(items, today);
+  assert.deepEqual(groups.overdue.map(t => t.id), [1, 3]);
+  assert.deepEqual(groups.today.map(t => t.id), [8, 2, 9, 10]);
+  assert.deepEqual(groups.upcoming.map(t => t.id), [13, 6, 12]);
+  assert.deepEqual(groups.unscheduled.map(t => t.id), [11, 7]);
+  assert.deepEqual(groups.done.map(t => t.id), [5, 4]);
+  assert.equal(Object.values(groups).flat().length, items.length);
+  assert.equal(overdueDays(items[0], today), 11);
+  assert.equal(overdueDays(items[1], today), 0);
+  assert.equal(overdueDays(items[3], today), 0);
+  assert.equal(overdueDays(items[6], today), 0);
+  assert.equal(overdueTone(1), 'warning');
+  assert.equal(overdueTone(2), 'warning');
+  assert.equal(overdueTone(3), 'danger');
+  assert.equal(formatFieldTime('08:00:00'), '08.00');
+  assert.equal(scheduleDate('2026-11-19', 'America/New_York'), today);
+  assert.equal(scheduleDate('2026-11-18T18:30:00Z', 'Asia/Jakarta'), today);
+  const beforeMidnight = calendarKey(new Date('2026-11-19T16:59:59Z'), 'Asia/Jakarta');
+  const afterMidnight = calendarKey(new Date('2026-11-19T17:00:00Z'), 'Asia/Jakarta');
+  assert.equal(groupFieldTasks(items, beforeMidnight).today.some(t => t.id === 2), true);
+  assert.equal(groupFieldTasks(items, afterMidnight).overdue.some(t => t.id === 2), true);
+  assert.equal(overdueDays(task(90, '2026-03-07'), '2026-03-09'), 2);
+});
+
+test('combined field tasks keep both workspaces without truncating their counts', () => {
+  const { buildFieldTasks }=load('src/ui/field-tasks.ts');
+  const result=buildFieldTasks([{id:2,status:'scheduled',survey_date:'2026-11-11',scheduled_time:'09:00',survey_number:'SRV-2',customer:{name:'Andi'}}], [{id:4,status:'in_progress',scheduled_date:'2026-11-10',start_time:'13:00',job_number:'JOB-4',customer:{name:'Rina'}}]);
+  assert.deepEqual(result.map(t=>t.key),['survey:2','installation:4']);
+  assert.equal(result[1].kind,'installation');
+  const surveys = Array.from({length:15}, (_, id) => ({id, status:'scheduled', survey_date:'2026-11-11', survey_number:String(id)}));
+  assert.equal(buildFieldTasks(surveys, []).length, 15);
+});
+test('area preview respects schema units and remains absent for custom or incomplete data', () => {
+  const {measurementArea}=load('src/ui/measurement-preview.ts');
+  const product={calculation_type:'area',measurement_schema:[{key:'w',role:'width',unit:'cm'},{key:'h',role:'height',unit:'mm'}]};
+  assert.equal(measurementArea(product,{w:'205',h:'2100'},'2'),8.61);
+  assert.equal(measurementArea(product,{w:'205',h:''},'2'),null);
+  assert.equal(measurementArea(null,{width_mm:'2050',height_mm:'2100'},'2'),null);
+});
+
+test('local storage counts documents, cache and database sidecars without counting nested roots twice', async () => {
+  const entries = {
+    'file:///app/files': ['SQLite', 'photos'],
+    'file:///app/files/SQLite': ['alumiflow-field.db', 'alumiflow-field.db-wal', 'alumiflow-field.db-shm'],
+    'file:///app/files/photos': ['site.jpg'],
+    'file:///app/cache': ['preview.jpg'],
+  };
+  const sizes = {
+    'file:///app/files/SQLite/alumiflow-field.db': 400,
+    'file:///app/files/SQLite/alumiflow-field.db-wal': 100,
+    'file:///app/files/SQLite/alumiflow-field.db-shm': 50,
+    'file:///app/files/photos/site.jpg': 1000,
+    'file:///app/cache/preview.jpg': 200,
+  };
+  const calls = [];
+  const { getLocalStorageBytes } = load('src/support/local-storage.ts', {
+    'expo-file-system/legacy': {
+      documentDirectory: 'file:///app/files/', cacheDirectory: 'file:///app/cache/',
+      getInfoAsync: async uri => { calls.push(uri); return uri in entries ? {exists:true,isDirectory:true,size:9999} : uri in sizes ? {exists:true,isDirectory:false,size:sizes[uri]} : {exists:false}; },
+      readDirectoryAsync: async uri => entries[uri],
+    },
+    'expo-sqlite': { defaultDatabaseDirectory: 'file:///app/files/SQLite/' },
+  });
+  assert.equal(await getLocalStorageBytes(), 1750);
+  assert.equal(calls.filter(uri=>uri==='file:///app/files/SQLite/alumiflow-field.db').length, 1);
+});
+test('storage includes SQLite outside documents and exposes a readable localized total', async () => {
+  const { getLocalStorageBytes, formatStorageBytes } = load('src/support/local-storage.ts', {
+    'expo-file-system/legacy': { documentDirectory:null,cacheDirectory:null,
+      getInfoAsync: async uri=> uri==='file:///library/SQLite'?{exists:true,isDirectory:true,size:0}:{exists:true,isDirectory:false,size:1500000},
+      readDirectoryAsync: async()=>['alumiflow-field.db'] },
+    'expo-sqlite': { defaultDatabaseDirectory:'file:///library/SQLite' },
+  });
+  assert.equal(await getLocalStorageBytes(),1500000);
+  assert.equal(formatStorageBytes(1500000,'id'),'1,5 MB');
+  assert.equal(formatStorageBytes(1500000,'en'),'1.5 MB');
+  assert.equal(formatStorageBytes(0,'id'),'0 B');
+});
+test('an unreadable storage folder does not produce a misleading zero total', async () => {
+  const { getLocalStorageBytes } = load('src/support/local-storage.ts', {
+    'expo-file-system/legacy': {documentDirectory:'file:///app',cacheDirectory:null,getInfoAsync:async()=>{throw new Error('unreadable');}},
+    'expo-sqlite': {defaultDatabaseDirectory:null},
+  });
+  await assert.rejects(getLocalStorageBytes(),/unreadable/);
+});
+
+test('guide search respects field workspaces before matching categories and text', () => {
+  const { guideArticles, findGuideArticles }=load('src/support/field-guide.ts');
+  assert.equal(findGuideArticles(guideArticles,['installations'],'','survey','id').length,0);
+  assert.ok(findGuideArticles(guideArticles,['surveys'],'ukuran','all','id').some(a=>a.id==='survey-measurements'));
+  assert.ok(findGuideArticles(guideArticles,['installations'],'signature','all','en').some(a=>a.id==='handover'));
+  assert.ok(findGuideArticles(guideArticles,[],'offline','all','id').some(a=>a.id==='offline'));
+  assert.equal(findGuideArticles(guideArticles,['surveys'],'nonsense-no-match','all','id').length,0);
+});
+test('page motion is subtle on main menus, contextual on forms, and off when reduced', () => {
+  const { fieldNavigationMotion }=load('src/ui/navigation-motion.ts');
+  assert.equal(fieldNavigationMotion('guide',false),'none');
+  assert.equal(fieldNavigationMotion('survey-item',false),'fade_from_bottom');
+  assert.equal(fieldNavigationMotion('surveys/index',false),'fade');
+  assert.equal(fieldNavigationMotion('installations/[id]',true),'none');
+  assert.equal(fieldNavigationMotion('guide',null),'none');
+});
+
+
+test('survey item save waits for camera-resume sync and reads the current local version', async () => {
+  const order=[];
+  let release;
+  const wait=new Promise(resolve=>{release=resolve;});
+  const { withSurveyWriteLock }=load('src/database/survey-write-lock.ts');
+  const sync=withSurveyWriteLock(async()=>{ order.push('snapshot-start'); await wait; order.push('snapshot-end'); });
+  const {withSurveyMutation}=load('src/database/survey-mutation.ts', { '@/database/db':{getDatabase:async()=>({withTransactionAsync:async fn=>fn()})}, '@/database/survey-write-lock':{withSurveyWriteLock} });
+  const {saveSurveyItemLocal}=load('src/surveys/actions.ts',{
+    '@/database/survey-mutation':{withSurveyMutation},
+    'expo-crypto':{randomUUID:()=> 'item-two'},
+    '@/database/db':{getDatabase:async()=>({withTransactionAsync:async fn=>fn()})},
+    '@/database/survey-write-lock':{withSurveyWriteLock},
+    '@/surveys/field-events':{},
+    '@/sync/queue':{enqueueOperation:async(profile,op)=>{order.push('queue');assert.equal(op.payload.version,8);}},
+    '@/database/repositories/surveys':{
+      getSurvey:async()=>({id:1,status:'in_progress',version:8,items:[]}),
+      upsertSurveyItemLocal:async()=>{order.push('item');},
+      updateSurveyLocal:async()=>{},
+    },
+  });
+  const saving=saveSurveyItemLocal({user:{id:1},company:{id:1}},{id:1,status:'in_progress',version:7},null,{productName:'Jendela',measurements:{},quantity:1});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(order,['snapshot-start']);
+  release();await Promise.all([sync,saving]);
+  assert.deepEqual(order,['snapshot-start','snapshot-end','queue','item']);
+});
+
+test('survey write lock recovers after a rejected task', async()=>{
+  const {withSurveyWriteLock}=load('src/database/survey-write-lock.ts');
+  await assert.rejects(withSurveyWriteLock(async()=>{throw new Error('failed');}),/failed/);
+  assert.equal(await withSurveyWriteLock(async()=>42),42);
+});
+
+
+async function surveyFixture() {
+  const {DatabaseSync}=require('node:sqlite');
+  const sqlite=new DatabaseSync(':memory:');
+  const db={
+    execAsync:async sql=>sqlite.exec(sql),
+    runAsync:async(sql,...args)=>sqlite.prepare(sql).run(...args),
+    getFirstAsync:async(sql,...args)=>sqlite.prepare(sql).get(...args)??null,
+    getAllAsync:async(sql,...args)=>sqlite.prepare(sql).all(...args),
+    withTransactionAsync:async work=>{sqlite.exec('BEGIN');try{await work();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}},
+  };
+  const database=load('src/database/db.ts',{'expo-sqlite':{openDatabaseAsync:async()=>db}});
+  await database.initializeDatabase();
+  const lock=load('src/database/survey-write-lock.ts');
+  const mutation=load('src/database/survey-mutation.ts',{'@/database/db':database,'@/database/survey-write-lock':lock});
+  const photos=load('src/database/repositories/survey-photos.ts',{'@/database/db':database});
+  const events=load('src/database/repositories/field-events.ts',{'@/database/db':database});
+  const surveys=load('src/database/repositories/surveys.ts',{'@/database/db':database,'@/database/repositories/survey-photos':photos,'@/database/repositories/field-events':events});
+  let uuid=0;
+  const crypto={randomUUID:()=>`uuid-${++uuid}`};
+  const queue=load('src/sync/queue.ts',{'expo-crypto':crypto,'@/database/db':database});
+  const profile={user:{id:1},company:{id:1}};
+  const survey={id:1,public_id:'survey-one',survey_number:'SRV-ONE',survey_date:'2026-11-11',scheduled_time:null,address:null,notes:null,status:'in_progress',version:2,started_at:null,completed_at:null,updated_at:null,customer:null,items:[],photos:[],field_events:[]};
+  await surveys.replaceSurveySnapshot(profile,[survey]);
+  return {sqlite,db,database,lock,mutation,photos,events,surveys,queue,profile,survey,crypto};
+}
+
+test('real SQLite: camera-resume snapshot and second item/photo serialize without FK loss or duplicate retry', async()=>{
+  const f=await surveyFixture();
+  try {
+    const actions=load('src/surveys/actions.ts',{
+      'expo-crypto':f.crypto,'@/database/survey-mutation':f.mutation,
+      '@/sync/queue':f.queue,'@/surveys/field-events':{},'@/database/repositories/surveys':f.surveys,
+    });
+    await actions.saveSurveyItemLocal(f.profile,f.survey,null,{localUuid:'item-one',productName:'Pintu',measurements:{},quantity:1});
+    const first=await f.surveys.getSurvey(f.profile,1);
+    const server={...first,photos:[],version:first.version};
+    // Represent the first item already uploaded, then camera resume begins a snapshot.
+    await f.db.runAsync('DELETE FROM sync_queue');
+    const sync=f.lock.withSurveyWriteLock(()=>f.surveys.replaceSurveySnapshot(f.profile,[server]));
+    const capture=f.mutation.withSurveyMutation(async()=>{
+      await f.photos.insertQueuedSurveyPhoto({localUuid:'photo-two',surveyId:1,category:'location',originalName:'two.jpg',localUri:'file:///two.jpg',mime:'image/jpeg'});
+      await f.queue.enqueueOperation(f.profile,{resourceType:'survey_photo',resourceUuid:'photo-two',action:'survey.photo.upload',payload:{surveyId:1,mobileUuid:'photo-two'}});
+    });
+    const input={localUuid:'item-two',productName:'Jendela',measurements:{width_mm:1200},quantity:4};
+    await Promise.all([sync,capture,actions.saveSurveyItemLocal(f.profile,f.survey,null,input)]);
+    await actions.saveSurveyItemLocal(f.profile,f.survey,null,input);
+    const actual=await f.surveys.getSurvey(f.profile,1);
+    assert.equal(actual.items.length,2);assert.equal(actual.photos.length,1);
+    assert.equal(actual.items.find(item=>item.mobile_uuid==='item-two').quantity,4);
+    assert.equal(f.sqlite.prepare('PRAGMA foreign_key_check').all().length,0);
+    assert.equal((await f.queue.listQueuedOperations(f.profile)).filter(op=>op.action==='survey.photo.upload').length,1);
+  } finally {f.sqlite.close();}
+});
+
+test('real SQLite: item failure rolls its replay queue back atomically',async()=>{
+  const f=await surveyFixture();
+  try {
+    const actions=load('src/surveys/actions.ts',{'expo-crypto':f.crypto,'@/database/survey-mutation':f.mutation,'@/sync/queue':f.queue,'@/surveys/field-events':{},
+      '@/database/repositories/surveys':{...f.surveys,upsertSurveyItemLocal:async()=>{throw new Error('disk full');}}});
+    await assert.rejects(actions.saveSurveyItemLocal(f.profile,f.survey,null,{productName:'Pintu',quantity:1,measurements:{}}),/disk full/);
+    assert.equal((await f.queue.listQueuedOperations(f.profile)).length,0);
+    assert.equal((await f.surveys.getSurvey(f.profile,1)).version,2);
+  } finally {f.sqlite.close();}
+});
+
+test('real SQLite: deleting an unsynced photo cancels upload but queues remote cleanup for a lost response',async()=>{
+  const f=await surveyFixture();let removedFile=null;
+  try {
+    const fileSystem={deleteAsync:async uri=>{removedFile=uri;}};
+    const photoActions=load('src/surveys/photos.ts',{
+      'expo-crypto':f.crypto,'expo-file-system/legacy':fileSystem,'expo-image-manipulator':{},'expo-image-picker':{},
+      '@/database/survey-mutation':f.mutation,'@/database/repositories/surveys':f.surveys,
+      '@/database/repositories/survey-photos':f.photos,'@/sync/queue':f.queue,
+    });
+    for(const id of ['keep','remove']) {
+      await f.photos.insertQueuedSurveyPhoto({localUuid:id,surveyId:1,category:'location',originalName:`${id}.jpg`,localUri:`file:///${id}.jpg`,mime:'image/jpeg'});
+      await f.queue.enqueueOperation(f.profile,{resourceType:'survey_photo',resourceUuid:id,action:'survey.photo.upload',payload:{surveyId:1,mobileUuid:id}});
+    }
+    await photoActions.removeSurveyPhoto(f.profile,1,'remove');
+    assert.equal(removedFile,'file:///remove.jpg');
+    assert.deepEqual((await f.photos.listSurveyPhotos(1)).map(p=>p.mobile_uuid),['keep']);
+    const ops=await f.queue.listQueuedOperations(f.profile);
+    assert.equal(ops.filter(op=>op.action==='survey.photo.upload').length,1);
+    const deletion=ops.find(op=>op.action==='survey.photo.delete');
+    assert.equal(JSON.parse(deletion.payload_json).photoKey,'remove');
+    // Uploaded legacy photos have no mobile UUID but can be deleted by their server ID.
+    await f.photos.markSurveyPhotoUploaded({localUuid:'keep',serverId:42,remoteUrl:'/keep.jpg'});
+    await photoActions.removeSurveyPhoto(f.profile,1,'keep');
+    const last=(await f.queue.listQueuedOperations(f.profile)).at(-1);
+    assert.equal(JSON.parse(last.payload_json).photoKey,42);
+    assert.equal((await f.photos.listSurveyPhotos(1)).length,0);
+  } finally {f.sqlite.close();}
+});
+
+
+test('photo delete queue replays once and survives a temporary offline error',async()=>{
+  class ApiError extends Error {constructor(status){super('offline');this.status=status;}}
+  const operation={operation_uuid:'delete-op',resource_uuid:'photo',action:'survey.photo.delete',payload_json:JSON.stringify({surveyId:1,photoKey:42}),idempotency_key:'fixed-key'};
+  const calls=[];let offline=true;
+  const {processSurveyQueue}=load('src/sync/survey-operations.ts',{
+    '@/api/client':{ApiError},'expo-file-system/legacy':{},
+    '@/api/surveys':{deleteSurveyPhotoRequest:async payload=>{calls.push(payload);if(offline)throw new ApiError(0);}},
+    '@/database/repositories/survey-photos':{},'@/database/repositories/field-events':{},
+    '@/sync/queue':{listQueuedOperations:async()=>[operation],markOperationProcessing:async()=>{},
+      resetOperationPending:async()=>calls.push('pending'),removeOperation:async()=>calls.push('removed'),markOperationFailed:async()=>calls.push('failed')},
+  });
+  await assert.rejects(processSurveyQueue({}),/offline/);
+  assert.equal(calls.at(-1),'pending');assert.ok(!calls.includes('removed'));
+  offline=false;await processSurveyQueue({});
+  assert.equal(calls.at(-1),'removed');
+  assert.deepEqual(calls[0],{surveyId:1,photoKey:'42',idempotencyKey:'fixed-key'});
+});
+
+
+test('home briefing uses local time and one priority across survey/installation roles',()=>{
+  const {buildHomeBriefing,homeClock}=load('src/ui/home-briefing.ts',{'@/ui/field-tasks':load('src/ui/field-tasks.ts')});
+  const now=new Date('2026-11-11T18:00:00Z');
+  assert.equal(homeClock(now,'Asia/Jakarta').today,'2026-11-12');
+  assert.equal(homeClock(now,'Asia/Jakarta').hour,1);
+  const survey={id:1,status:'in_progress',survey_date:'2026-11-09',survey_number:'SRV-1',scheduled_time:'09:00',customer:null,address:null,notes:null};
+  const install={id:2,status:'scheduled',scheduled_date:'2026-11-12',start_time:'08:00',job_number:'JOB-2',customer:null,notes:null,workers:[]};
+  const board=buildHomeBriefing([survey],[install],'2026-11-12');
+  assert.equal(board.priority.kind,'survey');assert.equal(board.priority.id,1);
+  assert.equal(board.total,1);assert.equal(board.done,0);
+  assert.equal(buildHomeBriefing([],[install],'2026-11-12').priority.kind,'installation');
+});
+
+test('home distinguishes overdue, upcoming, empty and all-completed without duplicate agenda',()=>{
+  const {buildHomeBriefing}=load('src/ui/home-briefing.ts',{'@/ui/field-tasks':load('src/ui/field-tasks.ts')});
+  const task=(id,date,status='scheduled')=>({id,status,scheduled_date:date,start_time:'08:00',job_number:`JOB-${id}`,customer:null,notes:null,workers:[]});
+  const overdue=buildHomeBriefing([],[task(1,'2026-11-10'),task(2,'2026-11-12')],'2026-11-11');
+  assert.equal(overdue.priority.id,1);assert.equal(overdue.overdueCount,1);
+  const future=buildHomeBriefing([],[task(2,'2026-11-12')],'2026-11-11');
+  assert.equal(future.priority.id,2);assert.equal(future.overdueCount,0);
+  const complete=buildHomeBriefing([],[task(1,'2026-11-11','completed'), task(2,'2026-11-11','cancelled')],'2026-11-11');
+  assert.equal(complete.allComplete,true);assert.equal(complete.done,1);assert.equal(complete.total,1);assert.equal(complete.ratio,1);assert.equal(complete.priority,null);
+  const empty=buildHomeBriefing([],[],'2026-11-11');assert.equal(empty.ratio,0);assert.equal(empty.allComplete,false);
+});
+
+test('shared sync feedback keeps normal states compact and actions explicit', () => {
+  const { fieldSyncFeedback } = load('src/ui/field-sync-feedback.ts');
+  const state = { status: 'idle', connectivity: 'online', pendingCount: 0, error: null };
+  assert.deepEqual(fieldSyncFeedback(state), { kind: 'saved', text: 'Tersimpan' });
+  assert.deepEqual(fieldSyncFeedback({ ...state, status: 'syncing', pendingCount: 3 }),
+    { kind: 'syncing', text: 'Menyinkronkan…' });
+  assert.deepEqual(fieldSyncFeedback({ ...state, pendingCount: 3 }),
+    { kind: 'pending', text: '3 perubahan belum terkirim', action: 'Sinkron' });
+  assert.deepEqual(fieldSyncFeedback({ ...state, status: 'error', pendingCount: 3 }),
+    { kind: 'error', text: 'Gagal menyinkronkan', action: 'Coba lagi' });
+  assert.deepEqual(fieldSyncFeedback({ ...state, connectivity: 'offline', status: 'error', pendingCount: 3 }),
+    { kind: 'offline', text: 'Offline. Perubahan tersimpan di perangkat' });
+});
+
+test('task history groups the last 30 local dates by completion or cancellation', () => {
+  const { groupRecentClosedTasks } = load('src/ui/field-tasks.ts');
+  const history = groupRecentClosedTasks([
+    { id: 1, status: 'completed', date: '2026-08-01', closedAt: '2026-11-18T18:00:00Z' },
+    { id: 2, status: 'cancelled', date: '2026-12-01', closedAt: '2026-11-19T03:00:00Z' },
+    { id: 3, status: 'completed', date: '2026-10-21' },
+    { id: 4, status: 'completed', date: '2026-10-20' },
+    { id: 5, status: 'in_progress', date: '2026-11-19' },
+    { id: 6, status: 'completed', date: '2026-11-20' },
+  ], '2026-11-19', 'Asia/Jakarta');
+  assert.deepEqual([...history].map(([date, items]) => [date, items.map(item => item.id)]), [
+    ['2026-11-19', [2, 1]], ['2026-10-21', [3]],
+  ]);
+});
+
+test('login handoff runs only after success, accepts one matching route and never replays',()=>{
+  const h=load('src/ui/login-handoff-state.ts');
+  assert.equal(h.holdsAuthRedirect(),false);
+  assert.equal(h.readLoginArrival('true','1'),null);
+  const id=h.beginLoginHandoff();assert.equal(h.holdsAuthRedirect(),true);
+  assert.equal(h.readLoginArrival('true',String(id)),null);
+  h.succeedLoginHandoff(id,true);h.prepareLoginArrival(id);
+  assert.equal(h.readLoginArrival(undefined,String(id)),null);
+  assert.equal(h.readLoginArrival('true','stale'),null);
+  assert.equal(h.claimLoginArrival('true',String(id)).animate,true);
+  assert.equal(h.claimLoginArrival('true',String(id)),null);
+  h.finishLoginHandoff(id);assert.equal(h.holdsAuthRedirect(),false);
+  assert.equal(h.readLoginArrival('true',String(id)),null);
+});
+
+test('failed, cancelled, or reduced-motion login does not leave a redirect gate behind',()=>{
+  const h=load('src/ui/login-handoff-state.ts');
+  let id=h.beginLoginHandoff();h.abandonLoginExit(id);assert.equal(h.holdsAuthRedirect(),false);
+  id=h.beginLoginHandoff();h.succeedLoginHandoff(id,false);h.prepareLoginArrival(id);
+  const entry=h.claimLoginArrival('true',String(id));assert.equal(entry.animate,false);
+  h.abandonLoginExit(id);assert.equal(h.holdsAuthRedirect(),true); // Login unmount must not cancel Home.
+  h.finishLoginHandoff(id);assert.equal(h.holdsAuthRedirect(),false);
+  const old=h.beginLoginHandoff();const next=h.beginLoginHandoff();
+  h.abandonLoginExit(old);assert.equal(h.getLoginHandoff().id,next);
+  h.finishLoginHandoff(next);assert.equal(h.holdsAuthRedirect(),false);
+});
+
+test('storyboard uses a single 1200ms clock with immediate navigation and no native double fade',()=>{
+  const {LOGIN_MOTION}=load('src/ui/login-handoff-state.ts');
+  assert.equal(LOGIN_MOTION.exit+LOGIN_MOTION.arrival,1200);
+  assert.equal(LOGIN_MOTION.nod,200);
+  assert.ok(LOGIN_MOTION.exit<=250);
+  assert.equal(LOGIN_MOTION.nativeFade,0);
+  assert.ok(LOGIN_MOTION.navDelay+LOGIN_MOTION.navDuration<=LOGIN_MOTION.arrival);
+});
+
+
+function loginMotionFixture({system=false,app=false,params={},ready=true}={}) {
+  const effects=[],timings=[],routeUpdates=[];
+  const state=load('src/ui/login-handoff-state.ts');
+  const reanimated={
+    useReducedMotion:()=>system,useSharedValue:value=>({value}),
+    useAnimatedStyle:fn=>fn,useAnimatedProps:fn=>fn,
+    cancelAnimation:()=>{},runOnJS:fn=>fn,
+    Easing:{linear:x=>x,out:fn=>fn,cubic:x=>x*x*x},
+    withTiming:(value,options,callback)=>{timings.push({value,options,callback});return value;},
+    withDelay:(delay,value)=>value,withSpring:value=>value,
+    interpolate:()=>1,interpolateColor:(p,range,colors)=>colors[p===1?1:0],
+  };
+  const clock={value:params.fromLogin==='true'?0:1200};
+  const hooks=load('src/ui/login-handoff-motion.ts',{
+    react:{useCallback:fn=>fn,useRef:value=>({current:value}),useEffect:fn=>effects.push(fn),useSyncExternalStore:(sub,get)=>get()},
+    'react-native':{AppState:{addEventListener:()=>({remove(){}})}},
+    '@/ui/login-storyboard':{useLoginStoryboard:()=>({elapsed:clock,ready})},
+    'expo-router':{router:{setParams:params=>routeUpdates.push(params)},useLocalSearchParams:()=>params},
+    'react-native-reanimated':reanimated,
+    '@/ui/use-reduced-motion':{useReducedMotion:()=>app},
+    '@/ui/login-handoff-state':state,
+  });
+  return {effects,timings,routeUpdates,state,hooks};
+}
+
+test('login playExit skips all timers with OS or app motion disabled and calls completion only once',async()=>{
+  for(const reduced of [{system:true},{app:true}]) {
+    const f=loginMotionFixture(reduced);const motion=f.hooks.useLoginExitMotion(380,410);
+    let navigated=0;await motion.playExit(()=>navigated++);
+    assert.equal(navigated,1);assert.equal(f.timings.length,0);assert.equal(motion.canAnimate(),false);
+  }
+  const f=loginMotionFixture();const motion=f.hooks.useLoginExitMotion(380,410);let navigated=0;
+  const pending=motion.playExit(()=>navigated++);
+  assert.equal(navigated,1);assert.equal(f.timings.length,0);
+  assert.equal(motion.formStyle().opacity,1);
+  assert.equal(motion.heroStyle().height,undefined);
+  await pending;
+  assert.equal(navigated,1);
+});
+
+test('automatic Home never animates; a matching arrival cleans route params after completion',()=>{
+  const auto=loginMotionFixture();const idle=auto.hooks.useLoginArrivalMotion(0.5,'green','gold');
+  auto.effects.forEach(fn=>fn());assert.equal(auto.timings.length,0);assert.equal(idle.fromLogin,false);
+  assert.equal(idle.ringProps().stroke,'green');assert.equal(idle.ringProps().strokeDashoffset,88);
+  const params={fromLogin:'true',loginTransition:'1'};
+  const f=loginMotionFixture({params});const id=f.state.beginLoginHandoff();
+  f.state.succeedLoginHandoff(id,true);f.state.prepareLoginArrival(id);
+  const motion=f.hooks.useLoginArrivalMotion(0,'green','gold');
+  assert.equal(motion.fromLogin,true);assert.equal(motion.ringProps().stroke,'green');
+  f.effects.forEach(fn=>fn());assert.equal(f.timings[0].options.duration,1200);
+  f.timings[0].callback(true);
+  assert.equal(f.state.holdsAuthRedirect(),false);
+  assert.deepEqual(f.routeUpdates,[{fromLogin:undefined,loginTransition:undefined}]);
+});
+
+
+test('keyboard visibility scrolls hidden inputs into the available viewport without double-counting resize',()=>{
+  const {keyboardScrollDelta}=load('src/ui/keyboard-geometry.ts');
+  assert.equal(keyboardScrollDelta({inputTop:610,inputHeight:52,viewportTop:24,viewportHeight:760,keyboardTop:500}),178);
+  assert.equal(keyboardScrollDelta({inputTop:460,inputHeight:52,viewportTop:24,viewportHeight:430,keyboardTop:500}),74);
+  assert.equal(keyboardScrollDelta({inputTop:200,inputHeight:52,viewportTop:24,viewportHeight:430,keyboardTop:500}),0);
+  assert.equal(keyboardScrollDelta({inputTop:20,inputHeight:52,viewportTop:24,viewportHeight:430,keyboardTop:500}),-20);
+});
+
+test('keyboard geometry handles tall multiline fields, floating keyboard, and zero-height view safely',()=>{
+  const {keyboardScrollDelta}=load('src/ui/keyboard-geometry.ts');
+  assert.equal(keyboardScrollDelta({inputTop:300,inputHeight:600,viewportTop:24,viewportHeight:430,keyboardTop:500}),260);
+  assert.equal(keyboardScrollDelta({inputTop:300,inputHeight:52,viewportTop:24,viewportHeight:430,keyboardTop:320}),48);
+  assert.equal(keyboardScrollDelta({inputTop:300,inputHeight:52,viewportTop:24,viewportHeight:0,keyboardTop:500}),0);
+  assert.equal(keyboardScrollDelta({inputTop:150,inputHeight:52,viewportTop:24,viewportHeight:700}),0);
+});
+
+
+test('Alu crossfade is success-only; outgoing Login stays visible until Home exists',()=>{
+  const h=load('src/ui/login-handoff-state.ts');
+  assert.equal(h.loginRouteAnimation(false),'none');
+  const id=h.beginLoginHandoff();assert.equal(h.loginRouteAnimation(false),'none');
+  h.succeedLoginHandoff(id,true);assert.equal(h.loginRouteAnimation(false),'none');
+  h.prepareLoginArrival(id);assert.equal(h.loginRouteAnimation(false),'none');
+  assert.equal(h.loginRouteAnimation(true),'none');
+  h.finishLoginHandoff(id);assert.equal(h.loginRouteAnimation(false),'none');
+});
+
+
+test('storyboard flight stays continuous at delivery and lands exactly in the measured slot',()=>{
+ const {storyboardGeometry,mascotAt,storyboardBeat}=load('src/ui/login-storyboard-geometry.ts');
+ for(const width of [320,412,768]) {
+   const slot={x:width-146,y:106,width:112,height:120};
+   const g=storyboardGeometry({x:0,y:24,width,height:820},{x:24,y:340,width:width-48,height:260},slot);
+   const before=mascotAt(799.999,g),after=mascotAt(800,g),end=mascotAt(1200,g);
+   assert.ok(Math.abs(before.x-after.x)<0.1 && Math.abs(before.y-after.y)<0.1);
+   assert.ok(Math.abs(end.x-(slot.x+slot.width/2))<0.001);
+   assert.ok(Math.abs(end.y-(slot.y+slot.height/2-24))<0.001);
+   assert.equal(end.size,120);
+   for(let ms=0;ms<=1200;ms+=20){const p=mascotAt(ms,g);assert.ok([p.x,p.y,p.size].every(Number.isFinite));assert.ok(p.x>=0&&p.x<=width);}
+ }
+ assert.equal(storyboardBeat(0,250,550),0);
+ assert.equal(storyboardBeat(800,250,550),1);
+});
+
+
+test('storyboard waits for measured targets and releasing an unmounted Home clears the pending handoff',()=>{
+ const f=loginMotionFixture({params:{fromLogin:'true',loginTransition:'1'},ready:false});
+ const id=f.state.beginLoginHandoff();f.state.succeedLoginHandoff(id,true);f.state.prepareLoginArrival(id);
+ const motion=f.hooks.useLoginArrivalMotion(0,'green','gold');assert.equal(motion.fromLogin,true);
+ const cleanup=f.effects.map(fn=>fn()).filter(fn=>typeof fn==='function');
+ assert.equal(f.timings.length,0);assert.equal(f.state.holdsAuthRedirect(),true);
+ cleanup.forEach(fn=>fn());assert.equal(f.state.holdsAuthRedirect(),false);
+});
+
+
+test('mascot rendering is explicitly bounded and delivery pauses before the measured landing',()=>{
+ const {storyboardGeometry,mascotAt,mascotImageBox,loginGhostFrame}=load('src/ui/login-storyboard-geometry.ts');
+ for(const width of [320,412,768]){
+  const g=storyboardGeometry({x:0,y:24,width,height:820},{x:24,y:340,width:width-48,height:260},{x:width-146,y:106,width:112,height:120});
+  const box=mascotImageBox(g.size);
+  assert.equal(box.width,g.size);assert.equal(box.height,g.size);
+  assert.ok(box.width<=150 && box.height<=150);
+  assert.deepEqual(mascotAt(700,g),mascotAt(800,g));
+  const frame=loginGhostFrame({x:0,y:24,width,height:820},24,20);
+  assert.equal(frame.y,48);assert.equal(frame.height,776);
+ }
+});

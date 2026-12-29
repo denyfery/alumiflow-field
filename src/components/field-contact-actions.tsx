@@ -1,3 +1,4 @@
+import { useFieldStyles } from '@/ui/theme-provider';
 import * as Clipboard from 'expo-clipboard';
 import { Alert, Linking, Platform, Pressable, StyleSheet, Text, ToastAndroid, View } from 'react-native';
 import { fieldTheme } from '@/ui/theme';
@@ -19,6 +20,8 @@ type InlineActionProps = {
 };
 
 function InlineAction({ label, onPress }: InlineActionProps) {
+ const styles=useFieldStyles(base_styles);
+
   const theme = useFieldTheme();
 
   return (
@@ -34,10 +37,14 @@ function InlineAction({ label, onPress }: InlineActionProps) {
 }
 
 function ActionSeparator() {
+ const styles=useFieldStyles(base_styles);
+
   return <Text style={styles.separator}>·</Text>;
 }
 
 export function FieldContactActions({ address, mapsUrl, phone, whatsapp, t }: Props) {
+ const styles=useFieldStyles(base_styles);
+
   const cleanAddress = address?.trim() || null;
   const cleanPhone = phone?.trim() || null;
   const cleanWhatsapp = whatsapp?.trim() || null;
@@ -140,7 +147,7 @@ function normalizeWhatsAppNumber(value: string): string | null {
   return digits;
 }
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
   wrap: { gap: 6, marginTop: 4 },
   row: { minHeight: 28, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 7, rowGap: 3 },
   action: { minHeight: 28, justifyContent: 'center' },

@@ -1,3 +1,7 @@
+import { withSurveyWriteLock } from '@/database/survey-write-lock';
+import { listSurveyPhotos } from '@/database/repositories/survey-photos';
+import { listInstallationPhotos } from '@/database/repositories/installation-photos';
+import { cacheServerPhotos } from '@/sync/photo-cache';
 import { installationSnapshotRequest } from '@/api/installations';
 import { productSnapshotRequest } from '@/api/products';
 import { surveySnapshotRequest } from '@/api/surveys';
@@ -24,7 +28,11 @@ export type FieldSyncResult = {
   notice: string | null;
 };
 
-export async function runFieldSync(profile: MobileProfile): Promise<FieldSyncResult> {
+export function runFieldSync(profile: MobileProfile): Promise<FieldSyncResult> {
+  return withSurveyWriteLock(() => runFieldSyncLocked(profile));
+}
+
+async function runFieldSyncLocked(profile: MobileProfile): Promise<FieldSyncResult> {
   const bootstrap = await syncBootstrapRequest();
   const deviceUuid = await getOrCreateDeviceUuid();
   const lastSyncedAt = await getSyncState('last_sync_at');
@@ -54,8 +62,14 @@ export async function runFieldSync(profile: MobileProfile): Promise<FieldSyncRes
       surveySnapshotRequest(),
       productSnapshotRequest(),
     ]);
+    for (const survey of surveySnapshot.surveys) {
+      const local = await listSurveyPhotos(survey.id);
+      const photos = (survey.photos ?? []).map(photo => ({ ...photo, local_uri: local.find(cached => (photo.mobile_uuid && cached.mobile_uuid === photo.mobile_uuid) || cached.id === photo.id)?.local_uri ?? null }));
+      survey.photos = await cacheServerPhotos(effectiveProfile, 'surveys', survey.id, photos);
+    }
     await replaceSurveySnapshot(effectiveProfile, surveySnapshot.surveys);
-    await replaceProducts(effectiveProfile, productSnapshot.products);
+    const previews = await cacheServerPhotos(effectiveProfile, 'surveys', 0, productSnapshot.products.map(product => ({ id:product.id, mobile_uuid:`product:${product.id}:${product.updated_at??''}`, url:product.image_url??null })));
+    await replaceProducts(effectiveProfile, productSnapshot.products.map(product => ({...product,image_url:previews.find(photo=>photo.id===product.id)?.local_uri??product.image_url??null})));
     surveyCount = surveySnapshot.surveys.length;
     productCount = productSnapshot.products.length;
   }
@@ -64,6 +78,11 @@ export async function runFieldSync(profile: MobileProfile): Promise<FieldSyncRes
     const installationQueueResult = await processInstallationQueue(effectiveProfile);
     if (installationQueueResult.notice) notices.push(installationQueueResult.notice);
     const installationSnapshot = await installationSnapshotRequest();
+    for (const installation of installationSnapshot.installations) {
+      const local = await listInstallationPhotos(installation.id);
+      const photos = (installation.photos ?? []).map(photo => ({ ...photo, local_uri: local.find(cached => (photo.mobile_uuid && cached.mobile_uuid === photo.mobile_uuid) || cached.id === photo.id)?.local_uri ?? null }));
+      installation.photos = await cacheServerPhotos(effectiveProfile, 'installations', installation.id, photos);
+    }
     await replaceInstallationSnapshot(effectiveProfile, installationSnapshot.installations);
     installationCount = installationSnapshot.installations.length;
   }

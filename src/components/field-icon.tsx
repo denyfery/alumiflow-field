@@ -1,6 +1,9 @@
+import { useFieldTheme } from '@/ui/theme-provider';
 import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
 
 export type FieldIconName =
+  | 'home' | 'book' | 'workshop' | 'whatsapp'
+  | 'alert' | 'clock' | 'play' | 'pause' | 'x' | 'chevron-down' | 'chevron-up'
   | 'arrow-right'
   | 'bell'
   | 'briefcase'
@@ -22,22 +25,51 @@ export type FieldIconName =
   | 'map-pin'
   | 'message'
   | 'phone'
+  | 'search'
   | 'settings'
   | 'shield'
   | 'sync'
   | 'trash'
   | 'user';
 
-export function FieldIcon({ name, size = 20, color = '#64748B', strokeWidth = 1.9 }: {
+export function FieldIcon({ name, size = 20, color: providedColor, strokeWidth = 1.9, filled = false }: {
   name: FieldIconName;
   size?: number;
   color?: string;
   strokeWidth?: number;
+  filled?: boolean;
 }) {
+  const theme=useFieldTheme();
+  const color=providedColor??theme.colors.textMuted;
   const common = { stroke: color, strokeWidth, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' };
+
+  // The four tab icons have filled variants so selection is visible without color alone.
+  if (filled) {
+    const paths: Partial<Record<FieldIconName, string>> = {
+      home: 'M2 10.5 12 2l10 8.5-1.5 1.8L19 11v9a1 1 0 0 1-1 1h-4v-7h-4v7H6a1 1 0 0 1-1-1v-9l-1.5 1.3z',
+      book: 'M11 5v15c-3-2-6-2-9-.5V4c3-1.5 6-1.5 9 1Zm2 0c3-2.5 6-2.5 9-1v15.5c-3-1.5-6-1.5-9 .5Z',
+      clipboard: 'M9 3h6v4H9zm8 2h1a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h1v3h10zM8 12v1.5h8V12zm0 4v1.5h6V16z',
+      user: 'M12 3a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 10.5a8 8 0 0 1 8 8H4a8 8 0 0 1 8-8Z',
+    };
+    if (paths[name]) return <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path d={paths[name]} fill={color} fillRule="evenodd" />
+    </Svg>;
+  }
 
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      {name === 'alert' ? <><Path d="M10.4 4.6a1.8 1.8 0 0 1 3.2 0l7 12.5a1.8 1.8 0 0 1-1.6 2.7H5a1.8 1.8 0 0 1-1.6-2.7Z" {...common}/><Path d="M12 9v4m0 3.5h.01" {...common}/></> : null}
+      {name === 'clock' ? <><Circle cx="12" cy="12" r="9" {...common}/><Path d="M12 7v5l3 2" {...common}/></> : null}
+      {name === 'play' ? <Path d="m8 5 12 7-12 7Z" {...common}/> : null}
+      {name === 'pause' ? <Path d="M9 5v14m6-14v14" {...common}/> : null}
+      {name === 'x' ? <Path d="m6 6 12 12M18 6 6 18" {...common}/> : null}
+      {name === 'chevron-down' ? <Path d="m6 9 6 6 6-6" {...common}/> : null}
+      {name === 'chevron-up' ? <Path d="m6 15 6-6 6 6" {...common}/> : null}
+      {name === 'home' ? <Path d="m3 11 9-8 9 8M5 10v11h5v-7h4v7h5V10" {...common}/> : null}
+      {name === 'book' ? <Path d="M12 5C9 2 5 3 2 4v16c4-2 7-2 10 0 3-2 6-2 10 0V4c-3-1-7-2-10 1Zm0 0v15" {...common}/> : null}
+      {name === 'workshop' ? <Path d="M3 10v11h6v-7h6v7h6V10M2 10l3-7h14l3 7c-2 2-4 2-5 0-2 2-4 2-5 0-2 2-4 2-5 0-2 2-3 2-5 0Z" {...common}/> : null}
+      {name === 'whatsapp' ? <><Path d="M21 11.5a9 9 0 0 1-13 8L3 21l1.5-5A9 9 0 1 1 21 11.5Z" {...common}/><Path d="m8 7 2 3-1 1c1 2 2 3 4 3l1-1 3 2c-1 3-4 2-7 0s-4-6-2-8Z" {...common}/></> : null}
+      {name === 'search' ? <><Circle cx="10.5" cy="10.5" r="5.5" {...common} /><Line x1="15" y1="15" x2="20" y2="20" {...common} /></> : null}
       {name === 'settings' ? <>
         <Circle cx="12" cy="12" r="3" {...common} />
         <Path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.08V21h-4v-.08A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.08-.4H3v-4h.08A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6A1.7 1.7 0 0 0 10.4 2.92V3h4v-.08A1.7 1.7 0 0 0 15.4 4a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.25.31.46.66.6 1 .13.32.2.67.2 1.02V13c0 .35-.07.7-.2 1.02-.14.34-.35.69-.6.98Z" {...common} />

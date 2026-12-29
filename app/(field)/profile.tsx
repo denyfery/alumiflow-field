@@ -1,5 +1,7 @@
+import { FieldFormScrollView, FieldKeyboardViewport } from '@/components/field-keyboard';
+import { useFieldStyles } from '@/ui/theme-provider';
 import { useEffect, useMemo, useState } from 'react';
-import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { updateProfileRequest } from '@/api/auth';
@@ -11,6 +13,8 @@ import { useSync } from '@/sync/sync-provider';
 import { fieldTheme } from '@/ui/theme';
 
 export default function ProfileScreen() {
+ const styles=useFieldStyles(base_styles);
+
   const { profile, refreshProfile } = useSession();
   const { connectivity } = useSync();
   const { t } = useFieldI18n();
@@ -66,8 +70,8 @@ export default function ProfileScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView
+      <FieldKeyboardViewport style={styles.flex}>
+        <FieldFormScrollView
           contentContainerStyle={styles.container}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -120,16 +124,14 @@ export default function ProfileScreen() {
             />
           </View>
 
-          <View pointerEvents="none" style={styles.illustrationWrap}>
-            <Image source={require('../../assets/ui/field-landscape.png')} resizeMode="contain" style={styles.bottomIllustration} />
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+
+        </FieldFormScrollView>
+      </FieldKeyboardViewport>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
   container: { flexGrow: 1, padding: 20, gap: 16, paddingBottom: 18 },

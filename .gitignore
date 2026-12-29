@@ -14,3 +14,18 @@ expo-env.d.ts
 # Private service-account credentials
 *firebase-adminsdk*.json
 alumiflow-field-latest.zip
+
+# Local exports and patch snapshots
+/dist-*/
+/alumiflow-field-*.patch
+
+# Expo prebuild output and local Android signing files
+/android/
+/.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+/credentials.json
+.env.local
+.env.*.local

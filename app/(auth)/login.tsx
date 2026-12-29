@@ -1,236 +1,60 @@
-import { useState } from 'react';
-import { router } from 'expo-router';
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ApiError } from '@/api/client';
-import { useSession } from '@/auth/session-provider';
-import { FieldIcon } from '@/components/field-icon';
-import { appVersionLabel } from '@/support/diagnostics';
-import { fieldTheme } from '@/ui/theme';
+import { LoginHeroArtwork, LoginBrandContent, loginIllustrationSize as illustrationSize } from '@/components/login-visuals';
+import { FieldFormScrollView, FieldKeyboardViewport } from '@/components/field-keyboard';
+import { abandonLoginExit, beginLoginHandoff, finishLoginHandoff } from '@/ui/login-handoff-state';
+import { useFieldTheme } from '@/ui/theme-provider';
+import { useFieldStyles } from '@/ui/theme-provider';
+import {useState,useRef,useEffect} from 'react';
+import {router} from 'expo-router';
+import {ActivityIndicator,Keyboard,Pressable,StyleSheet,Text,TextInput,View,useWindowDimensions} from 'react-native';
+import {SafeAreaView} from 'react-native-safe-area-context';
+import {useSession} from '@/auth/session-provider';
+import {ApiError} from '@/api/client';
+import {FieldIcon} from '@/components/field-icon';
+import {fieldTheme as f} from '@/ui/theme';
+export default function LoginScreen(){
+ const s=useFieldStyles(base_s);
+ const theme=useFieldTheme();
+ const {width:windowWidth}=useWindowDimensions();
+ const imageWidth=Math.min(windowWidth,600);
+ const heroHeight=Math.min(430,Math.max(320,imageWidth/1.08));
+ const attempt=useRef<number|null>(null);
+ const mounted=useRef(true);
+ const submitting=useRef(false);
+ const navigated=useRef(false);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;if(attempt.current!==null)abandonLoginExit(attempt.current)}},[]);
 
-export default function LoginScreen() {
-  const { login, error: sessionError } = useSession();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+ const {login,error:sessionError}=useSession();const [email,setEmail]=useState('');const [password,setPassword]=useState('');const [showPassword,setShowPassword]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState<string|null>(null);const passwordInput=useRef<TextInput>(null);
+ async function submit(){
+   if(submitting.current)return;
+   if(!email.trim()||!password){setError('Email dan password wajib diisi.');return}
+   submitting.current=true;navigated.current=false;setBusy(true);setError(null);Keyboard.dismiss();
+   const ticket=beginLoginHandoff();attempt.current=ticket;
+   try{
+     await login(email.trim(),password);
+     if(!mounted.current)return;
+     // Successful sign-in opens Home directly: no scene capture, motion ticket
+     // parameters, or post-authentication animation delay.
+     router.replace('/home');
+     navigated.current=true;
+     finishLoginHandoff(ticket);
+   }catch(e){
+     finishLoginHandoff(ticket);
+     if(mounted.current)setError(e instanceof ApiError&&e.status===401?'Email atau password tidak sesuai.':e instanceof ApiError&&e.status===0?'Tidak dapat terhubung. Periksa koneksi lalu coba lagi.':e instanceof Error?e.message:'Belum berhasil masuk. Silakan coba lagi.');
+   }finally{if(mounted.current&&!navigated.current){setBusy(false)}submitting.current=false}
+ }
 
-  async function submit() {
-    if (!email.trim() || !password) {
-      setError('Email dan password wajib diisi.');
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    try {
-      await login(email.trim(), password);
-      router.replace('/home');
-    } catch (loginError) {
-      setError(loginMessage(loginError));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.container}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.hero}>
-            <Text style={styles.brand}>ALUMIFLOW FIELD</Text>
-            <Text style={styles.title}>Masuk ke Akun</Text>
-            <Text style={styles.subtitle}>Masuk untuk melanjutkan pekerjaan lapangan Anda.</Text>
-            <AuthLandscape />
-          </View>
-
-          <View style={styles.formCard}>
-            <View style={styles.inputShell}>
-              <View style={styles.inputIcon}><FieldIcon name="mail" size={20} color={fieldTheme.colors.textMuted} /></View>
-              <View style={styles.inputBody}>
-                <Text style={styles.inputLabel}>Email</Text>
-                <TextInput
-                  autoCapitalize="none"
-                  autoComplete="email"
-                  keyboardType="email-address"
-                  placeholder="nama@perusahaan.com"
-                  placeholderTextColor={fieldTheme.colors.textSoft}
-                  style={styles.input}
-                  value={email}
-                  onChangeText={setEmail}
-                  returnKeyType="next"
-                />
-              </View>
-            </View>
-
-            <View style={styles.inputShell}>
-              <View style={styles.inputIcon}><FieldIcon name="lock" size={20} color={fieldTheme.colors.textMuted} /></View>
-              <View style={styles.inputBody}>
-                <Text style={styles.inputLabel}>Password</Text>
-                <TextInput
-                  autoCapitalize="none"
-                  autoComplete="password"
-                  secureTextEntry={!showPassword}
-                  placeholder="Masukkan password Anda"
-                  placeholderTextColor={fieldTheme.colors.textSoft}
-                  style={styles.input}
-                  value={password}
-                  onChangeText={setPassword}
-                  onSubmitEditing={() => { submit().catch(() => undefined); }}
-                  returnKeyType="go"
-                />
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                hitSlop={10}
-                onPress={() => setShowPassword((value) => !value)}
-                style={styles.eyeButton}
-              >
-                <FieldIcon name="eye" size={20} color={fieldTheme.colors.textMuted} />
-              </Pressable>
-            </View>
-
-            {(error || sessionError) ? (
-              <View style={styles.errorCard}>
-                <View style={styles.errorIcon}><Text style={styles.errorIconText}>!</Text></View>
-                <Text style={styles.error}>{error || 'Sesi perangkat tidak dapat dipakai. Silakan masuk kembali.'}</Text>
-              </View>
-            ) : null}
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={submitting}
-              onPress={() => { submit().catch(() => undefined); }}
-              style={({ pressed }) => [styles.button, pressed && styles.buttonPressed, submitting && styles.buttonDisabled]}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <>
-                  <Text style={styles.buttonText}>Masuk</Text>
-                  <FieldIcon name="arrow-right" size={20} color="#FFFFFF" />
-                </>
-              )}
-            </Pressable>
-
-            <Text style={styles.helpText}>Butuh bantuan? Hubungi admin perusahaan Anda.</Text>
-          </View>
-
-          <View style={styles.assuranceCard}>
-            <AssuranceRow icon="shield" title="Sinkronisasi aman" caption="Data lapangan dikirim melalui koneksi terenkripsi." />
-            <AssuranceRow icon="cloud" title="Offline-first" caption="Tetap dapat bekerja dengan data yang sudah tersimpan." />
-            <AssuranceRow icon="database" title="Data tetap tersimpan" caption="Perubahan akan disinkronkan kembali saat online." />
-          </View>
-
-          <Text style={styles.footer}>AlumiFlow Field · {appVersionLabel()}</Text>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
-  );
+ return <SafeAreaView style={s.safe}><FieldKeyboardViewport><FieldFormScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+ <View style={s.brand}><LoginBrandContent/></View>
+   <View style={{height:heroHeight}}>
+   <LoginHeroArtwork width={imageWidth} height={heroHeight}/>
+   </View>
+ <View style={s.form}><Text accessibilityRole="header" style={s.title}>Masuk ke bengkel Anda</Text>
+ <View style={s.field}><Text style={s.label}>Email</Text><View style={s.inputRow}><FieldIcon name="mail"/><TextInput accessibilityLabel="Email" autoCapitalize="none" autoComplete="email" keyboardType="email-address" value={email} onChangeText={setEmail} placeholder="nama@bengkel.id" placeholderTextColor={f.colors.textSoft} style={s.input} returnKeyType="next" onSubmitEditing={()=>passwordInput.current?.focus()} editable={!busy}/></View></View>
+ <View style={s.field}><Text style={s.label}>Password</Text><View style={s.inputRow}><FieldIcon name="lock"/><TextInput ref={passwordInput} accessibilityLabel="Password" autoCapitalize="none" autoComplete="password" secureTextEntry={!showPassword} value={password} onChangeText={setPassword} placeholder="Masukkan password" placeholderTextColor={f.colors.textSoft} style={s.input} onSubmitEditing={()=>void submit()} returnKeyType="go" editable={!busy}/><Pressable accessibilityRole="button" accessibilityLabel={showPassword?'Sembunyikan password':'Tampilkan password'} onPress={()=>setShowPassword(v=>!v)} style={s.eye}><FieldIcon name="eye"/></Pressable></View></View>
+ {(error||sessionError)&&<Text accessibilityRole="alert" style={s.error}>{error||'Sesi perlu diperbarui. Silakan masuk kembali.'}</Text>}
+ <View><Pressable accessibilityRole="button" accessibilityLabel={busy?'Sedang masuk':'Masuk'} accessibilityState={{disabled:busy,busy}} disabled={busy} onPress={()=>void submit()} style={({pressed})=>[s.button,pressed&&{opacity:.7}]}>{busy?<><ActivityIndicator color={theme.colors.onPrimary}/><Text style={[s.buttonText,{color:theme.colors.onPrimary}]}>Masuk...</Text></>:<><Text style={[s.buttonText,{color:theme.colors.onPrimary}]}>Masuk</Text><FieldIcon name="arrow-right" color={theme.colors.onPrimary}/></>}</Pressable></View>
+ <View style={s.assurance}><FieldIcon name="cloud" color={theme.colors.primary}/><Text style={s.hint}>Data tetap aman saat offline</Text></View><Text style={s.help}>Butuh akun? Hubungi admin bengkel.</Text>
+ </View></FieldFormScrollView></FieldKeyboardViewport></SafeAreaView>
 }
 
-function AssuranceRow({ icon, title, caption }: { icon: 'shield' | 'cloud' | 'database'; title: string; caption: string }) {
-  return (
-    <View style={styles.assuranceRow}>
-      <View style={styles.assuranceIcon}><FieldIcon name={icon} size={20} color={fieldTheme.colors.primary} /></View>
-      <View style={styles.assuranceBody}>
-        <Text style={styles.assuranceTitle}>{title}</Text>
-        <Text style={styles.assuranceCaption}>{caption}</Text>
-      </View>
-    </View>
-  );
-}
-
-function AuthLandscape() {
-  return (
-    <View pointerEvents="none" style={styles.landscape}>
-      <View style={styles.hillBack} />
-      <View style={styles.hillFront} />
-      <View style={[styles.building, styles.buildingBack]}>
-        <View style={styles.windowRow}><View style={styles.window} /><View style={styles.window} /></View>
-        <View style={styles.windowRow}><View style={styles.window} /><View style={styles.window} /></View>
-      </View>
-      <View style={[styles.building, styles.buildingFront]}>
-        <View style={styles.windowRow}><View style={styles.window} /><View style={styles.window} /></View>
-        <View style={styles.windowRow}><View style={styles.window} /><View style={styles.window} /></View>
-        <View style={styles.windowRow}><View style={styles.window} /><View style={styles.window} /></View>
-      </View>
-      <View style={[styles.tree, styles.treeOne]}><View style={styles.treeTop} /><View style={styles.treeTrunk} /></View>
-      <View style={[styles.tree, styles.treeTwo]}><View style={styles.treeTop} /><View style={styles.treeTrunk} /></View>
-    </View>
-  );
-}
-
-function loginMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 0) return 'Tidak dapat terhubung ke server. Periksa koneksi internet lalu coba lagi.';
-    if (error.status === 401) return 'Email atau password tidak sesuai.';
-    if ([402, 403].includes(error.status)) return 'Akses AlumiFlow Field untuk akun atau perusahaan ini sedang tidak aktif.';
-  }
-  if (error instanceof Error && /network|fetch|connection/i.test(error.message)) {
-    return 'Tidak dapat terhubung ke server. Periksa koneksi internet lalu coba lagi.';
-  }
-  return 'Login belum berhasil. Coba lagi beberapa saat lagi.';
-}
-
-const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
-  container: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 26 },
-  hero: { minHeight: 220, paddingHorizontal: 6, paddingTop: 18, overflow: 'hidden', borderRadius: fieldTheme.radius.xl },
-  brand: { color: fieldTheme.colors.primary, fontWeight: '900', fontSize: 12, letterSpacing: 1.7 },
-  title: { color: fieldTheme.colors.text, fontSize: 32, fontWeight: '900', letterSpacing: -0.9, marginTop: 20 },
-  subtitle: { color: fieldTheme.colors.textMuted, fontSize: 16, lineHeight: 23, maxWidth: 310, marginTop: 5 },
-  landscape: { position: 'absolute', left: -8, right: -8, bottom: -5, height: 118, overflow: 'hidden' },
-  hillBack: { position: 'absolute', left: -50, right: 120, bottom: -50, height: 105, borderRadius: 120, backgroundColor: '#EAF7F4', transform: [{ rotate: '-4deg' }] },
-  hillFront: { position: 'absolute', left: 70, right: -90, bottom: -62, height: 118, borderRadius: 140, backgroundColor: '#DDF3EE', transform: [{ rotate: '5deg' }] },
-  building: { position: 'absolute', borderTopLeftRadius: 8, borderTopRightRadius: 8, padding: 7, gap: 6, opacity: 0.65 },
-  buildingBack: { width: 72, height: 76, right: 86, bottom: 0, backgroundColor: '#D6E9EC' },
-  buildingFront: { width: 78, height: 104, right: 16, bottom: -2, backgroundColor: '#C6E0E5' },
-  windowRow: { flexDirection: 'row', gap: 7 },
-  window: { width: 12, height: 10, borderRadius: 2, backgroundColor: '#FFFFFF', opacity: 0.75 },
-  tree: { position: 'absolute', alignItems: 'center' },
-  treeOne: { left: 28, bottom: 2 },
-  treeTwo: { left: 92, bottom: -2, transform: [{ scale: 0.8 }] },
-  treeTop: { width: 38, height: 38, borderRadius: 22, backgroundColor: '#BDE7DD' },
-  treeTrunk: { width: 6, height: 28, marginTop: -5, borderRadius: 4, backgroundColor: '#A8D4CB' },
-  formCard: { backgroundColor: fieldTheme.colors.surface, borderRadius: fieldTheme.radius.xl, padding: 16, gap: 12, shadowColor: '#0F172A', shadowOpacity: 0.07, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 3 },
-  inputShell: { minHeight: 66, borderWidth: 1, borderColor: fieldTheme.colors.border, borderRadius: fieldTheme.radius.md, backgroundColor: '#FBFCFE', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 11 },
-  inputIcon: { width: 26, alignItems: 'center', justifyContent: 'center' },
-  inputBody: { flex: 1, paddingVertical: 9 },
-  inputLabel: { color: fieldTheme.colors.text, fontSize: 13, fontWeight: '800', marginBottom: 2 },
-  input: { color: fieldTheme.colors.text, fontSize: 15, padding: 0, minHeight: 24 },
-  eyeButton: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
-  errorCard: { backgroundColor: fieldTheme.colors.dangerSoft, borderWidth: 1, borderColor: fieldTheme.colors.dangerBorder, borderRadius: fieldTheme.radius.md, padding: 11, flexDirection: 'row', alignItems: 'center', gap: 9 },
-  errorIcon: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: fieldTheme.colors.danger },
-  errorIconText: { color: '#FFFFFF', fontWeight: '900' },
-  error: { color: fieldTheme.colors.danger, lineHeight: 19, fontSize: 13, flex: 1 },
-  button: { minHeight: 54, borderRadius: fieldTheme.radius.md, flexDirection: 'row', gap: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: fieldTheme.colors.primary, marginTop: 2 },
-  buttonPressed: { opacity: 0.86 },
-  buttonDisabled: { opacity: 0.55 },
-  buttonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
-  helpText: { color: fieldTheme.colors.textMuted, fontSize: 12, textAlign: 'center', lineHeight: 18, paddingTop: 2 },
-  assuranceCard: { marginTop: 14, backgroundColor: fieldTheme.colors.surface, borderRadius: fieldTheme.radius.lg, padding: 15, gap: 12, borderWidth: 1, borderColor: fieldTheme.colors.border },
-  assuranceRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  assuranceIcon: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: fieldTheme.colors.primarySoft },
-  assuranceBody: { flex: 1 },
-  assuranceTitle: { color: fieldTheme.colors.text, fontWeight: '800', fontSize: 13 },
-  assuranceCaption: { color: fieldTheme.colors.textMuted, marginTop: 2, fontSize: 12, lineHeight: 17 },
-  footer: { color: fieldTheme.colors.textSoft, fontSize: 11, textAlign: 'center', marginTop: 18 },
-});
+const base_s=StyleSheet.create({safe:{flex:1,backgroundColor:f.colors.background},body:{flexGrow:1,width:'100%',maxWidth:600,alignSelf:'center',paddingBottom:24},brand:{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:24,paddingVertical:16},wordmark:{fontSize:23,fontWeight:'800',letterSpacing:-.6,color:f.colors.text},tag:{fontSize:11,fontWeight:'800',letterSpacing:1,color:'white',backgroundColor:f.colors.primary,borderRadius:4,paddingVertical:4,paddingHorizontal:7,marginLeft:5},hero:{width:'100%',aspectRatio:1.08,minHeight:320,maxHeight:430,overflow:'hidden',justifyContent:'flex-end',backgroundColor:'#003F35'},heroImage:{position:'absolute',top:0,left:0,width:'100%',aspectRatio:illustrationSize.width/illustrationSize.height},heroCopy:{padding:24,paddingTop:18,gap:8},heroTitle:{fontSize:32,fontWeight:'800',letterSpacing:-.5,color:'white',lineHeight:36},heroDescription:{color:'white',fontSize:15,lineHeight:22},rule:{width:34,height:4,borderRadius:2,backgroundColor:f.colors.measureGold,marginTop:4},form:{paddingHorizontal:24,paddingTop:22,gap:18},title:{fontSize:22,fontWeight:'800',letterSpacing:-.4,color:f.colors.text},field:{gap:7},label:{fontSize:14,fontWeight:'700',color:f.colors.text},inputRow:{minHeight:52,borderRadius:9,borderWidth:1,borderColor:f.colors.borderStrong,paddingLeft:12,flexDirection:'row',alignItems:'center',gap:10,backgroundColor:f.colors.surface},input:{flex:1,minWidth:0,minHeight:50,fontSize:16,color:f.colors.text},eye:{minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},button:{minHeight:52,borderRadius:9,backgroundColor:f.colors.primary,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:12},buttonText:{color:'white',fontSize:18,fontWeight:'800'},assurance:{flexDirection:'row',gap:10,justifyContent:'center',alignItems:'center',paddingVertical:6},hint:{color:f.colors.text,fontSize:14},help:{color:f.colors.textMuted,fontSize:13,textAlign:'center',paddingTop:14,borderTopWidth:1,borderTopColor:f.colors.border},error:{color:f.colors.danger,fontSize:14,lineHeight:20}});

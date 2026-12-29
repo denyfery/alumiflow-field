@@ -1,236 +1,60 @@
-import { useState } from 'react';
-import { router } from 'expo-router';
-import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useSession } from '@/auth/session-provider';
-import { FieldIcon, type FieldIconName } from '@/components/field-icon';
-import { FieldHeader } from '@/components/field-ui';
-import { useFieldI18n } from '@/i18n/use-field-i18n';
-import { usePushNotifications } from '@/notifications/push-provider';
-import { useSync } from '@/sync/sync-provider';
-import { fieldTheme } from '@/ui/theme';
-import { useFieldTheme } from '@/ui/theme-provider';
+import { FieldPageHeading } from '@/components/field-page-heading';
+import { useFieldStyles } from '@/ui/theme-provider';
+import {useCallback,useState} from 'react';
+import {router,useFocusEffect} from 'expo-router';
+import {getLocalStorageBytes,formatStorageBytes} from '@/support/local-storage';
+import {Linking,Pressable,ScrollView,StyleSheet,Switch,Text,View} from 'react-native';
+import {SafeAreaView} from 'react-native-safe-area-context';
+import {useSession} from '@/auth/session-provider';
+import {useSync} from '@/sync/sync-provider';
+import {useFieldI18n} from '@/i18n/use-field-i18n';
+import {usePushNotifications} from '@/notifications/push-provider';
+import {FieldIcon,type FieldIconName} from '@/components/field-icon';
+import {useFieldPreferences} from '@/ui/preferences';
+import {useFieldTheme} from '@/ui/theme-provider';
+import {fieldTheme as f} from '@/ui/theme';
+import {appVersionLabel} from '@/support/diagnostics';
+export default function SettingsScreen(){
+ const s=useFieldStyles(base_s);
 
-export default function SettingsScreen() {
-  const { profile, logout, updateLocale } = useSession();
-  const theme = useFieldTheme();
-  const { t, locale } = useFieldI18n();
-  const { registrationStatus, requestPermission } = usePushNotifications();
-  const { connectivity } = useSync();
-  const [logoutError, setLogoutError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [languageBusy, setLanguageBusy] = useState(false);
-  const [languageError, setLanguageError] = useState<string | null>(null);
-
-  if (!profile) return null;
-
-  async function handleLogout() {
-    setBusy(true);
-    setLogoutError(null);
-    try {
-      await logout();
-      router.replace('/login');
-    } catch (error) {
-      setLogoutError(error instanceof Error ? error.message : t('Logout failed.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleLocaleChange(nextLocale: 'id' | 'en') {
-    if (nextLocale === locale || languageBusy) return;
-    if (connectivity !== 'online') {
-      setLanguageError(t('Connect to the internet to change language.'));
-      return;
-    }
-
-    setLanguageBusy(true);
-    setLanguageError(null);
-    try {
-      await updateLocale(nextLocale);
-    } catch {
-      setLanguageError(t('Failed to update language.'));
-    } finally {
-      setLanguageBusy(false);
-    }
-  }
-
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
-        <FieldHeader title={t('Profile & Settings')} subtitle={profile.company.display_name} onBack={() => router.back()} backLabel={t('Home')} />
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('Edit Profile')}
-          onPress={() => router.push('/profile')}
-          style={({ pressed }) => [styles.profileCard, pressed && styles.pressed]}
-        >
-          <View style={[styles.avatar, { backgroundColor: theme.colors.primarySoft }]}>
-            <Text style={[styles.avatarText, { color: theme.colors.primary }]}>{initials(profile.user.name)}</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.name}>{profile.user.name}</Text>
-            <Text style={styles.email}>{profile.user.email}</Text>
-            <Text style={[styles.role, { color: theme.colors.primary }]}>{roleLabel(profile.user.role, t)}</Text>
-          </View>
-          <FieldIcon name="chevron-right" size={17} color={fieldTheme.colors.textSoft} />
-        </Pressable>
-
-        <View style={styles.sectionWrap}>
-          <Text style={styles.groupTitle}>{t('Preferences')}</Text>
-          <View style={styles.listCard}>
-            <View style={styles.settingRowTop}>
-              <View style={[styles.rowIcon, { backgroundColor: theme.colors.primarySoft }]}><FieldIcon name="globe" size={18} color={theme.colors.primary} /></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowLabel}>{t('Language')}</Text>
-                <Text style={styles.rowHint}>{locale === 'en' ? 'English' : 'Bahasa Indonesia'}</Text>
-              </View>
-            </View>
-            <View style={styles.languageChoices}>
-              <LanguageButton
-                active={locale === 'id'}
-                disabled={languageBusy}
-                label="Bahasa Indonesia"
-                onPress={() => { handleLocaleChange('id').catch(() => undefined); }}
-              />
-              <LanguageButton
-                active={locale === 'en'}
-                disabled={languageBusy}
-                label="English"
-                onPress={() => { handleLocaleChange('en').catch(() => undefined); }}
-              />
-            </View>
-            {languageError ? <Text style={styles.preferenceError}>{languageError}</Text> : null}
-
-            <View style={styles.divider} />
-            <SettingRow
-              icon="bell"
-              label={t('Notifications')}
-              value={pushStatusLabel(registrationStatus, t)}
-            />
-            {registrationStatus === 'permission_required' ? (
-              <Pressable onPress={() => { requestPermission().catch(() => undefined); }} style={[styles.permissionButton, { borderColor: theme.colors.primaryBorder, backgroundColor: theme.colors.primarySoft }]}>
-                <Text style={[styles.permissionButtonText, { color: theme.colors.primary }]}>{t('Enable notifications')}</Text>
-              </Pressable>
-            ) : null}
-            {registrationStatus === 'permission_denied' ? (
-              <Pressable onPress={() => { Linking.openSettings().catch(() => undefined); }} style={[styles.permissionButton, { borderColor: theme.colors.primaryBorder, backgroundColor: theme.colors.primarySoft }]}>
-                <Text style={[styles.permissionButtonText, { color: theme.colors.primary }]}>{t('Open notification settings')}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-
-        <View style={styles.sectionWrap}>
-          <Text style={styles.groupTitle}>{t('Support')}</Text>
-          <Pressable onPress={() => router.push('/diagnostics')} style={({ pressed }) => [styles.listCard, styles.supportRow, pressed && styles.pressed]}>
-            <View style={[styles.rowIcon, { backgroundColor: theme.colors.primarySoft }]}><FieldIcon name="info" size={18} color={theme.colors.primary} /></View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowLabel}>{t('Diagnostics')}</Text>
-              <Text style={styles.rowHint}>{t('Connection, sync, app, and device information for support.')}</Text>
-            </View>
-            <FieldIcon name="chevron-right" size={17} color={fieldTheme.colors.textSoft} />
-          </Pressable>
-        </View>
-
-        <View style={styles.sectionWrap}>
-          <Text style={styles.groupTitle}>{t('Account')}</Text>
-          {logoutError ? <Text style={styles.error}>{logoutError}</Text> : null}
-          <Pressable disabled={busy} onPress={() => { handleLogout().catch(() => undefined); }} style={({ pressed }) => [styles.logoutButton, pressed && styles.pressed]}>
-            <FieldIcon name="logout" size={18} color={fieldTheme.colors.danger} />
-            <Text style={styles.logoutText}>{busy ? t('Processing…') : t('Logout')}</Text>
-            <FieldIcon name="chevron-right" size={17} color={fieldTheme.colors.danger} />
-          </Pressable>
-          <Text style={styles.logoutHint}>{t('Pending field changes must sync before logout so no work is lost.')}</Text>
-        </View>
-
-        <View pointerEvents="none" style={styles.illustrationWrap}>
-          <Image source={require('../../assets/ui/field-landscape.png')} resizeMode="contain" style={styles.bottomIllustration} />
-        </View>
-      </ScrollView>
-    </SafeAreaView>
-  );
+ const {profile,logout,updateLocale}=useSession();const {connectivity,revision}=useSync();const {registrationStatus,requestPermission}=usePushNotifications();const {locale}=useFieldI18n();const en=locale==='en';const prefs=useFieldPreferences();const theme=useFieldTheme();const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+ const [storageBytes,setStorageBytes]=useState<number|null>(null);
+ const [storageError,setStorageError]=useState(false);
+ useFocusEffect(useCallback(()=>{
+   let active=true;
+   setStorageError(false);
+   setStorageBytes(null);
+   getLocalStorageBytes(()=>!active).then(bytes=>{if(active)setStorageBytes(bytes)}).catch(()=>{if(active)setStorageError(true)});
+   return()=>{active=false};
+ },[revision]));
+ if(!profile)return null;
+ async function run(fn:()=>Promise<unknown>){if(busy)return;setError('');setBusy(true);try{await fn()}catch(e){setError(e instanceof Error?e.message:en?'Please try again.':'Silakan coba lagi.')}finally{setBusy(false)}}
+ function row(icon:FieldIconName,label:string,value:string,onPress:()=>void){return <Pressable accessibilityRole="button" onPress={onPress} disabled={busy} style={({pressed})=>[s.row,pressed&&s.pressed]}><FieldIcon name={icon} color={theme.colors.text}/><Text style={s.rowLabel}>{label}</Text><Text style={s.value}>{value}</Text><FieldIcon name="chevron-right" size={17}/></Pressable>}
+ return <SafeAreaView edges={['top','left','right']} style={s.safe}><ScrollView contentContainerStyle={s.body}><FieldPageHeading title={en ? 'Account' : 'Akun'} account />
+ <Pressable accessibilityRole="button" onPress={() => router.push('/profile')} style={s.profile}>
+   <View style={{ flex: 1 }}>
+     <Text style={s.name}>{profile.user.name}</Text>
+     <Text style={s.hint}>{profile.user.role === 'owner' ? (en ? 'Owner' : 'Pemilik') : profile.user.role === 'installer' ? (en ? 'Installer' : 'Tukang') : 'Surveyor'}</Text>
+   </View>
+   <FieldIcon name="edit" color={theme.colors.text} />
+ </Pressable>
+ <Text style={s.section}>{en?'Preferences':'Preferensi'}</Text>
+ {row('globe',en?'Language':'Bahasa',locale==='en'?'English':'Indonesia',()=>void run(async()=>{if(connectivity!=='online')throw new Error(en?'Connect to change language.':'Sambungkan internet untuk mengubah bahasa.');await updateLocale(en?'id':'en')}))}
+ <View style={s.row}><FieldIcon name="eye"/><Text style={s.rowLabel}>{en?'Appearance':'Tampilan'}</Text><View style={s.segment}>{[false,true].map(dark=><Pressable key={String(dark)} accessibilityRole="button" accessibilityState={{selected:prefs.dark===dark}} onPress={()=>void run(()=>prefs.update({dark}))} style={[s.choice,prefs.dark===dark&&s.chosen]}><Text style={s.choiceText}>{dark?(en?'Dark':'Gelap'):(en?'Light':'Terang')}</Text></Pressable>)}</View></View>
+ <View style={s.row}><FieldIcon name="settings"/><View style={{flex:1}}><Text style={s.rowLabel}>{en?'Motion':'Animasi'}</Text><Text style={s.hint}>{en?'Light transitions between screens':'Gerakan ringan saat berpindah layar'}</Text></View><Switch accessibilityLabel={en?'Enable motion':'Aktifkan animasi'} value={prefs.motion} disabled={busy} trackColor={{false:theme.colors.borderStrong,true:theme.colors.primary}} onValueChange={motion=>void run(()=>prefs.update({motion}))}/></View>
+ {row('bell',en?'Notifications':'Notifikasi',registrationStatus==='registered'?(en?'Active':'Aktif'):registrationStatus==='permission_required'?(en?'Enable':'Aktifkan'):(en?'Device settings':'Atur di perangkat'),()=>void run(()=>registrationStatus==='permission_required'?requestPermission():Linking.openSettings()))}
+ <Text style={s.section}>{en?'Field data':'Data lapangan'}</Text>
+ <View style={s.row}>
+   <FieldIcon name="database" color={theme.colors.text}/>
+   <View style={{flex:1}}>
+     <Text style={s.rowLabel}>{en?'Local storage':'Penyimpanan lokal'}</Text>
+     <Text style={s.hint}>{en?'Database, photos and app cache on this device':'Database, foto, dan cache aplikasi di perangkat'}</Text>
+   </View>
+   <Text accessibilityLiveRegion="polite" style={s.value}>{storageError?(en?'Unavailable':'Belum terbaca'):storageBytes===null?(en?'Calculating…':'Menghitung…'):formatStorageBytes(storageBytes,locale)}</Text>
+ </View>
+ <Text style={s.section}>{en?'Help':'Bantuan'}</Text>{row('book',en?'User guide':'Panduan penggunaan','',()=>router.push('/guide'))}{row('info',en?'Diagnostics':'Diagnostik','',()=>router.push('/diagnostics'))}
+ {error?<Text accessibilityRole="alert" style={s.error}>{error}</Text>:null}
+ <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run(async()=>{await logout();router.replace('/login')})} style={s.row}><FieldIcon name="logout" color={theme.colors.danger}/><Text style={s.logout}>{en?'Log out':'Keluar'}</Text></Pressable><Text style={s.hint}>{en?'Sync pending changes before logging out.':'Sinkronkan perubahan yang menunggu sebelum keluar.'}</Text><Text style={s.version}>AlumiFlow Field · {appVersionLabel()}</Text>
+ </ScrollView></SafeAreaView>
 }
-
-function LanguageButton({ active, disabled, label, onPress }: { active: boolean; disabled: boolean; label: string; onPress: () => void }) {
-  const theme = useFieldTheme();
-  return (
-    <Pressable
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.languageButton,
-        active && { borderColor: theme.colors.primary, backgroundColor: theme.colors.primarySoft },
-        pressed && styles.pressed,
-      ]}
-    >
-      <Text style={[styles.languageButtonText, active && { color: theme.colors.primary }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function SettingRow({ icon, label, value }: { icon: FieldIconName; label: string; value: string }) {
-  const theme = useFieldTheme();
-  return (
-    <View style={styles.settingRow}>
-      <View style={[styles.rowIcon, { backgroundColor: theme.colors.primarySoft }]}><FieldIcon name={icon} size={18} color={theme.colors.primary} /></View>
-      <Text style={[styles.rowLabel, { flex: 1 }]}>{label}</Text>
-      <Text style={styles.rowValue}>{value}</Text>
-    </View>
-  );
-}
-
-function initials(name: string): string {
-  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || 'AF';
-}
-
-function roleLabel(role: string, t: (key: string) => string): string {
-  if (role === 'surveyor') return t('Surveyor');
-  if (role === 'installer') return t('Installer');
-  return role;
-}
-
-function pushStatusLabel(status: string, t: (key: string) => string): string {
-  if (status === 'registered') return t('Active');
-  if (status === 'permission_required') return t('Not enabled');
-  if (status === 'permission_denied') return t('Permission denied');
-  if (status === 'project_not_configured') return t('Not configured');
-  if (status === 'unavailable') return t('Unavailable');
-  return t('Preparing…');
-}
-
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
-  container: { flexGrow: 1, padding: 20, gap: 16, paddingBottom: 18 },
-  profileCard: { flexDirection: 'row', alignItems: 'center', gap: 13, backgroundColor: fieldTheme.colors.surface, borderWidth: 1, borderColor: fieldTheme.colors.border, borderRadius: fieldTheme.radius.lg, padding: 15, shadowColor: '#0F172A', shadowOpacity: 0.03, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 1 },
-  avatar: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: fieldTheme.colors.primary, fontWeight: '900', fontSize: 16 },
-  name: { color: fieldTheme.colors.text, fontWeight: '800', fontSize: 16 },
-  email: { color: fieldTheme.colors.textMuted, marginTop: 2, fontSize: 13 },
-  role: { color: fieldTheme.colors.primary, fontWeight: '700', marginTop: 3, fontSize: 12 },
-  sectionWrap: { gap: 8 },
-  groupTitle: { color: fieldTheme.colors.textSoft, fontSize: 11, fontWeight: '800', letterSpacing: 1.15, textTransform: 'uppercase', paddingHorizontal: 2 },
-  listCard: { backgroundColor: fieldTheme.colors.surface, borderWidth: 1, borderColor: fieldTheme.colors.border, borderRadius: fieldTheme.radius.lg, padding: 14, gap: 11 },
-  settingRowTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  settingRow: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 11 },
-  rowIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  rowLabel: { color: fieldTheme.colors.text, fontWeight: '800', fontSize: 14 },
-  rowValue: { color: fieldTheme.colors.textMuted, textAlign: 'right', flexShrink: 1, fontSize: 13 },
-  rowHint: { color: fieldTheme.colors.textMuted, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  languageChoices: { flexDirection: 'row', gap: 8, marginLeft: 47 },
-  languageButton: { flex: 1, minHeight: 38, borderRadius: fieldTheme.radius.sm, borderWidth: 1, borderColor: fieldTheme.colors.border, backgroundColor: '#FBFCFE', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
-  languageButtonText: { color: fieldTheme.colors.textMuted, fontSize: 12, fontWeight: '800', textAlign: 'center' },
-  preferenceError: { color: fieldTheme.colors.danger, fontSize: 12, lineHeight: 18, marginLeft: 47 },
-  divider: { height: 1, backgroundColor: fieldTheme.colors.surfaceMuted, marginLeft: 47 },
-  supportRow: { minHeight: 72, flexDirection: 'row', alignItems: 'center' },
-  permissionButton: { minHeight: 40, borderRadius: fieldTheme.radius.sm, alignItems: 'center', justifyContent: 'center', borderWidth: 1, marginLeft: 47, paddingHorizontal: 12 },
-  permissionButtonText: { color: fieldTheme.colors.primary, fontWeight: '800', fontSize: 12 },
-  logoutButton: { minHeight: 52, borderRadius: fieldTheme.radius.md, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, backgroundColor: fieldTheme.colors.dangerSoft, borderWidth: 1, borderColor: fieldTheme.colors.dangerBorder },
-  logoutText: { color: fieldTheme.colors.danger, fontWeight: '800', flex: 1 },
-  logoutHint: { color: fieldTheme.colors.textMuted, lineHeight: 18, fontSize: 12, paddingHorizontal: 2 },
-  pressed: { opacity: 0.7 },
-  error: { color: fieldTheme.colors.danger, lineHeight: 20 },
-  illustrationWrap: { marginTop: 'auto', marginHorizontal: -20, paddingTop: 8, alignItems: 'center', overflow: 'hidden' },
-  bottomIllustration: { width: '100%', height: 140, opacity: 0.9 },
-});
+const base_s=StyleSheet.create({safe:{flex:1,backgroundColor:f.colors.background},body:{paddingHorizontal:20,paddingTop:4,paddingBottom:24,width:'100%',maxWidth:680,alignSelf:'center'},profile:{flexDirection:'row',alignItems:'center',gap:13,paddingVertical:24,borderBottomWidth:1,borderBottomColor:f.colors.border},name:{fontSize:18,fontWeight:'800',color:f.colors.text},hint:{fontSize:12,lineHeight:19,color:f.colors.textMuted,marginTop:3},section:{fontSize:16,fontWeight:'800',color:f.colors.text,marginTop:25,marginBottom:5},row:{minHeight:64,borderBottomWidth:1,borderBottomColor:f.colors.border,flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12},rowLabel:{flex:1,fontSize:15,fontWeight:'700',color:f.colors.text},value:{fontSize:13,color:f.colors.textMuted,flexShrink:1},segment:{flexDirection:'row',gap:2,borderWidth:1,borderColor:f.colors.border,borderRadius:9,padding:3},choice:{minHeight:42,paddingHorizontal:12,justifyContent:'center',borderRadius:7},chosen:{backgroundColor:f.colors.primarySoft},choiceText:{fontSize:13,fontWeight:'700',color:f.colors.text},logout:{color:f.colors.danger,fontSize:16,fontWeight:'700'},error:{color:f.colors.danger,fontSize:14,lineHeight:21,marginTop:14},version:{fontSize:12,color:f.colors.textMuted,textAlign:'center',paddingVertical:30},pressed:{opacity:.65}});

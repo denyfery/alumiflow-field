@@ -1,7 +1,11 @@
+import { formatFieldTime } from '@/ui/field-tasks';
+import { SurveyPhotoGallery } from '@/components/survey-photo-gallery';
+import { useFieldStyles } from '@/ui/theme-provider';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { Alert, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { requestSurveyPriceRange, surveyDetailRequest } from '@/api/surveys';
 import { resolveServerAssetUrl } from '@/api/assets';
 import { useSession } from '@/auth/session-provider';
 import { FieldContactActions } from '@/components/field-contact-actions';
@@ -11,20 +15,25 @@ import { getSurvey } from '@/database/repositories/surveys';
 import { useFieldI18n } from '@/i18n/use-field-i18n';
 import { ensureCameraPermission, ensureLocationPermission } from '@/permissions/field-permissions';
 import { completeSurveyLocal, removeSurveyItemLocal, startSurveyLocal } from '@/surveys/actions';
-import { captureSurveyPhotoLocal, removeUnsyncedSurveyPhoto } from '@/surveys/photos';
+import { captureSurveyPhotoLocal, removeSurveyPhoto } from '@/surveys/photos';
 import { captureFieldLocation, type FieldLocationEvidence } from '@/surveys/location';
 import { useSync } from '@/sync/sync-provider';
-import type { MobileSurvey, MobileSurveyItem } from '@/types/api';
+import type { MobileSurvey, MobileSurveyItem, SurveyPriceRange } from '@/types/api';
 import { fieldTheme } from '@/ui/theme';
 import { useFieldTheme } from '@/ui/theme-provider';
 
 export default function SurveyDetailScreen() {
+ const styles=useFieldStyles(base_styles);
+
   const params = useLocalSearchParams<{ id: string }>();
   const surveyId = Number(params.id);
   const { profile } = useSession();
   const theme = useFieldTheme();
   const { t, formatDate, formatDateTime, statusLabel, locationLabel, businessLabel } = useFieldI18n();
   const { connectivity, syncNow, error: syncError } = useSync();
+  const [priceRange, setPriceRange] = useState<{ surveyId: number; value: SurveyPriceRange | null } | null>(null);
+  const [rangeBusy, setRangeBusy] = useState(false);
+  const [rangeError, setRangeError] = useState<string | null>(null);
   const [survey, setSurvey] = useState<MobileSurvey | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,12 +46,48 @@ export default function SurveyDetailScreen() {
 
   useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load]));
 
+  const loadPriceRange = useCallback(async () => {
+    const remote = await surveyDetailRequest(surveyId);
+    setPriceRange({ surveyId, value: remote.price_range ?? null });
+  }, [surveyId]);
+
+  useFocusEffect(useCallback(() => {
+    if (profile && connectivity === 'online' && Number.isFinite(surveyId)) {
+      loadPriceRange().catch(() => setPriceRange(null));
+    }
+  }, [profile, connectivity, surveyId, loadPriceRange]));
+
   if (!profile || !survey) {
     return <SafeAreaView style={styles.safeArea}><View style={styles.loadingWrap}><LoadingCards count={2} /></View></SafeAreaView>;
   }
 
   const currentProfile = profile;
   const currentSurvey = survey;
+
+  const range = priceRange?.surveyId === surveyId ? priceRange.value : null;
+  const english = profile.user.locale === 'en';
+  const rupiah = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 });
+  const rangeMessage = range?.status === 'approved'
+    ? `${rupiah.format(range.minimum)} - ${rupiah.format(range.maximum)}. ${range.scope}`
+    : '';
+
+  async function updatePriceRange(request: boolean) {
+    setRangeBusy(true);
+    setRangeError(null);
+    try {
+      if (request) {
+        await syncNow();
+        const remote = await requestSurveyPriceRange(surveyId);
+        setPriceRange({ surveyId, value: remote.price_range ?? null });
+      } else {
+        await loadPriceRange();
+      }
+    } catch {
+      setRangeError(english ? 'Could not update the price estimate. Try again.' : 'Kisaran harga gagal dimuat. Coba lagi.');
+    } finally {
+      setRangeBusy(false);
+    }
+  }
 
   function formatMeasurements(item: MobileSurveyItem): string {
     const parts = Object.entries(item.measurements).map(([key, value]) => `${businessLabel(key)}: ${value}`);
@@ -93,13 +138,13 @@ export default function SurveyDetailScreen() {
   }
 
   function removePhoto(localUuid: string) {
-    Alert.alert(t('Delete photo?'), t('The unsynced photo will be removed from this device and its queue.'), [
+    Alert.alert(t('Delete photo?'), english ? 'Only this photo will be removed. Deletion syncs when online.' : 'Hanya foto ini yang dihapus. Penghapusan disinkronkan saat online.', [
       { text: t('Cancel'), style: 'cancel' },
       { text: t('Delete'), style: 'destructive', onPress: async () => {
         setBusy(true); setActionError(null);
         try {
-          await removeUnsyncedSurveyPhoto(localUuid);
-          await load();
+          await removeSurveyPhoto(currentProfile, surveyId, localUuid);
+          await afterMutation();
         } catch (error) {
           setActionError(error instanceof Error ? error.message : t('Failed to delete local photo.'));
         } finally { setBusy(false); }
@@ -143,8 +188,27 @@ export default function SurveyDetailScreen() {
         <SyncStatusCard compact onSynced={load} />
 
         <View style={styles.infoCard}>
+          <Text style={styles.cardTitle}>{english ? 'Price estimate' : 'Kisaran harga'}</Text>
+          {connectivity !== 'online' ? <Text>{english ? 'Connect to check the latest estimate.' : 'Sambungkan internet untuk cek kisaran terbaru.'}</Text>
+            : range?.status === 'approved' ? <>
+              <Text>{rangeMessage}</Text>
+              <FieldActionButton label={english ? 'Share approved estimate' : 'Bagikan kisaran yang disetujui'} onPress={() => {
+                Share.share({ message: `${english ? 'Estimated price' : 'Perkiraan harga'}: ${rangeMessage}` }).catch(() => setRangeError(english ? 'Could not share the estimate.' : 'Gagal membagikan kisaran.'));
+              }} />
+            </> : <FieldActionButton
+              label={rangeBusy ? (english ? 'Checking...' : 'Memeriksa...') : range?.status === 'requested'
+                ? (english ? 'Check admin approval' : 'Cek persetujuan admin')
+                : (english ? 'Request price estimate' : 'Minta kisaran harga')}
+              disabled={rangeBusy}
+              onPress={() => { void updatePriceRange(range?.status !== 'requested'); }}
+            />}
+          {range?.status === 'requested' && <Text>{english ? 'Waiting for admin approval.' : 'Menunggu persetujuan admin.'}</Text>}
+          {rangeError && <Text accessibilityRole="alert">{rangeError}</Text>}
+        </View>
+
+        <View style={styles.infoCard}>
           <Text style={styles.cardTitle}>{t('Location & Schedule')}</Text>
-          <InfoLine icon="calendar" label={t('Date')} value={`${formatDate(survey.survey_date)}${survey.scheduled_time ? ` · ${survey.scheduled_time}` : ''}`} color={theme.colors.primary} />
+          <InfoLine icon="calendar" label={t('Date')} value={`${formatDate(survey.survey_date)}${survey.scheduled_time ? ` · ${formatFieldTime(survey.scheduled_time)}` : ''}`} color={theme.colors.primary} />
           <View style={styles.infoDivider} />
           <InfoLine icon="map-pin" label={t('Address')} value={survey.address ?? survey.customer?.address ?? '-'} color={theme.colors.primary} />
           <View style={styles.inlineActions}>
@@ -184,22 +248,8 @@ export default function SurveyDetailScreen() {
 
         <FieldErrorCard error={actionError || syncError} onRetry={connectivity === 'online' ? async () => { await syncNow(); await load(); } : undefined} />
 
-        {['scheduled', 'draft'].includes(survey.status) && (
-          <FieldActionButton icon="arrow-right" disabled={busy} onPress={startSurvey} label={busy ? t('Processing…') : t('Start Survey')} />
-        )}
-
         <View style={styles.sectionHeader}>
           <View><Text style={styles.sectionTitle}>{t('Measurements')}</Text><Text style={styles.muted}>{survey.items.length} {t('item')}</Text></View>
-          {survey.status === 'in_progress' && (
-            <FieldActionButton
-              compact
-              fullWidth={false}
-              variant="secondary"
-              icon="clipboard"
-              label={t('+ Item')}
-              onPress={() => router.push({ pathname: '/survey-item', params: { surveyId: String(survey.id) } })}
-            />
-          )}
         </View>
 
         {survey.items.length === 0 ? (
@@ -207,7 +257,7 @@ export default function SurveyDetailScreen() {
         ) : survey.items.map((item) => (
           <View key={item.mobile_uuid ?? `server-${item.id}`} style={styles.itemCard}>
             <View style={styles.itemTop}>
-              <View style={{ flex: 1 }}><Text style={styles.itemTitle}>{item.product_name}</Text><Text style={styles.muted}>Qty {item.quantity}{item.billing_unit ? ` · ${item.billing_unit}` : ''}</Text></View>
+              <View style={{ flex: 1 }}><Text style={styles.itemTitle}>{item.product_name}</Text><Text style={styles.muted}>{t('Quantity')} {item.quantity}{item.billing_unit ? ` · ${item.billing_unit}` : ''}</Text></View>
               {survey.status === 'in_progress' && item.mobile_uuid && (
                 <View style={styles.itemActions}>
                   <FieldActionButton compact fullWidth={false} variant="secondary" icon="edit" label={t('Edit')} onPress={() => router.push({ pathname: '/survey-item', params: { surveyId: String(survey.id), itemUuid: item.mobile_uuid! } })} />
@@ -228,24 +278,8 @@ export default function SurveyDetailScreen() {
         {survey.photos.length === 0 ? (
           <View style={styles.card}><Text style={styles.muted}>{t('No site photos yet. Photos stay safely on the device until the server confirms upload.')}</Text></View>
         ) : (
-          <View style={styles.photoGrid}>
-            {survey.photos.map((photo) => {
-              const uri = photo.local_uri ?? resolveServerAssetUrl(photo.url);
-              const status = photo.sync_status ?? 'uploaded';
-              return (
-                <View key={photo.mobile_uuid ?? `photo-${photo.id}`} style={styles.photoCard}>
-                  {uri ? <Image source={{ uri }} style={styles.photoImage} /> : <View style={styles.photoPlaceholder}><Text>{t('Photo')}</Text></View>}
-                  <Text style={styles.photoStatus}>{status === 'uploaded' ? `✓ ${t('Synced')}` : status === 'uploading' ? t('Uploading…') : status === 'failed' ? t('Failed · retry on Sync') : t('Waiting for sync')}</Text>
-                  {photo.last_error ? <Text style={styles.photoError}>{photo.last_error}</Text> : null}
-                  {photo.mobile_uuid && status !== 'uploaded' ? (
-                    <View style={styles.photoAction}>
-                      <FieldActionButton compact fullWidth={false} variant="danger" disabled={busy || status === 'uploading'} onPress={() => removePhoto(photo.mobile_uuid!)} label={t('Delete local')} />
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
+          <SurveyPhotoGallery photos={survey.photos} english={english} busy={busy}
+            editable={['in_progress', 'completed'].includes(survey.status)} onRemove={removePhoto} />
         )}
 
         {survey.field_events.length > 0 && (
@@ -289,11 +323,21 @@ export default function SurveyDetailScreen() {
 
         {survey.status === 'completed' && <View style={styles.doneCard}><Text style={styles.doneTitle}>{t('Survey completed ✓')}</Text><Text style={styles.doneText}>{t('Completion evidence is stored local-first and kept consistent with the server through sync.')}</Text></View>}
       </ScrollView>
+      {['scheduled', 'draft', 'in_progress'].includes(survey.status) && !completionEvidence && (
+        <View style={styles.actionDock}>
+          {survey.status === 'in_progress'
+            ? <FieldActionButton icon="clipboard" disabled={busy} label={profile.user.locale === 'en' ? 'Record measurements' : 'Catat ukuran'}
+              onPress={() => router.push({ pathname: '/survey-item', params: { surveyId: String(survey.id) } })} />
+            : <FieldActionButton icon="arrow-right" disabled={busy} onPress={startSurvey} label={busy ? t('Processing…') : t('Start Survey')} />}
+        </View>
+      )}
     </SafeAreaView>
   );
 }
 
 function InfoLine({ icon, label, value, color }: { icon: FieldIconName; label: string; value: string; color: string }) {
+ const styles=useFieldStyles(base_styles);
+
   return (
     <View style={styles.infoLine}>
       <View style={[styles.infoIcon, { backgroundColor: `${color}12` }]}><FieldIcon name={icon} size={17} color={color} /></View>
@@ -305,7 +349,8 @@ function InfoLine({ icon, label, value, color }: { icon: FieldIconName; label: s
   );
 }
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
+  actionDock: { paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderTopColor: fieldTheme.colors.border, backgroundColor: fieldTheme.colors.background },
   safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
   loadingWrap: { flex: 1, padding: 20, justifyContent: 'center' },
   container: { padding: 20, gap: 14, paddingBottom: 44 },

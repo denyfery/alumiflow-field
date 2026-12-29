@@ -15,7 +15,6 @@ import {
   markInstallationPhotoStatus,
   markInstallationPhotoUploaded,
 } from '@/database/repositories/installation-photos';
-import { deleteInstallationLocalPhotoFile } from '@/installations/photos';
 import {
   listQueuedOperations,
   markOperationFailed,
@@ -118,7 +117,6 @@ async function processInstallationQueueInternal(
             issueMobileUuid: photo.issue_mobile_uuid,
           });
           const serverPhoto = serverInstallation.photos.find((item) => item.mobile_uuid === mobileUuid);
-          await deleteInstallationLocalPhotoFile(photo.local_uri);
           await markInstallationPhotoUploaded({ localUuid: mobileUuid, serverId: serverPhoto?.id ?? null, remoteUrl: serverPhoto?.url ?? null });
           break;
         }

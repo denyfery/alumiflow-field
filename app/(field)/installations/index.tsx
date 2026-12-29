@@ -1,3 +1,7 @@
+import { useFieldClock } from '@/hooks/use-field-clock';
+import { formatFieldTime } from '@/ui/field-tasks';
+import { useFieldStyles } from '@/ui/theme-provider';
+import { groupAssignments } from '@/utils/assignments';
 import { useCallback, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -12,10 +16,13 @@ import { useFieldTheme } from '@/ui/theme-provider';
 import type { MobileInstallation } from '@/types/api';
 
 export default function InstallationListScreen() {
+ const styles=useFieldStyles(base_styles);
+
   const theme = useFieldTheme();
   const { profile } = useSession();
   const { t, formatDate, statusLabel } = useFieldI18n();
-  const { error } = useSync();
+  const { error, revision } = useSync();
+  const clock = useFieldClock(revision);
   const [installations, setInstallations] = useState<MobileInstallation[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -27,15 +34,11 @@ export default function InstallationListScreen() {
 
   useFocusEffect(useCallback(() => {
     load().catch(() => setLoading(false));
-  }, [load]));
+  }, [load, revision]));
 
   if (!profile) return null;
 
-  const todayKey = localDateKey();
-  const active = installations.filter((item) => item.status !== 'completed');
-  const today = active.filter((item) => item.status === 'in_progress' || item.scheduled_date.slice(0, 10) === todayKey);
-  const todayIds = new Set(today.map((item) => item.id));
-  const upcoming = active.filter((item) => !todayIds.has(item.id));
+  const { active, today, overdue, upcoming, unscheduled } = groupAssignments(installations, item => item.scheduled_date, clock.today, clock.timeZone);
   const completed = installations.filter((item) => item.status === 'completed').slice(-8).reverse();
 
   return (
@@ -51,7 +54,7 @@ export default function InstallationListScreen() {
 
         <View style={styles.summaryLine}>
           <Text style={[styles.summaryStrong, { color: theme.colors.primary }]}>{active.length} {t('active')}</Text>
-          <Text style={styles.summaryDot}>•</Text>
+          <Text style={styles.summaryDot}>â€¢</Text>
           <Text style={styles.summaryText}>{today.length === 1 ? t('1 installation today') : t('{count} installations today', { count: today.length })}</Text>
         </View>
 
@@ -70,6 +73,15 @@ export default function InstallationListScreen() {
               <InstallationCard key={installation.id} installation={installation} t={t} formatDate={formatDate} statusLabel={statusLabel} />
             ))}
 
+            {overdue.length > 0 ? (
+              <>
+                <SectionHeading title={t('Overdue schedule')} caption={t('Past assignments that still need attention.')} />
+                {overdue.map((installation) => (
+                  <InstallationCard key={installation.id} installation={installation} t={t} formatDate={formatDate} statusLabel={statusLabel} />
+                ))}
+              </>
+            ) : null}
+
             {upcoming.length > 0 ? (
               <>
                 <SectionHeading title={t('Upcoming')} caption={t('Scheduled work after today.')} />
@@ -78,6 +90,12 @@ export default function InstallationListScreen() {
                 ))}
               </>
             ) : null}
+
+            {unscheduled.length > 0 && <>
+              <SectionHeading title={t('Unscheduled')} />
+              {unscheduled.map(installation => <InstallationCard key={installation.id} installation={installation}
+                t={t} formatDate={formatDate} statusLabel={statusLabel} />)}
+            </>}
 
             {active.length === 0 && completed.length === 0 ? (
               <EmptyState
@@ -98,7 +116,7 @@ export default function InstallationListScreen() {
                     >
                       <View style={{ flex: 1 }}>
                         <Text style={styles.number}>{installation.job_number ?? `#${installation.id}`}</Text>
-                        <Text style={styles.completedMeta}>{installation.customer?.name ?? '-'} · {formatDate(installation.scheduled_date)}</Text>
+                        <Text style={styles.completedMeta}>{installation.customer?.name ?? '-'} Â· {formatDate(installation.scheduled_date)}</Text>
                       </View>
                       <StatusPill status="completed" label={statusLabel('completed')} />
                     </Pressable>
@@ -124,6 +142,8 @@ function InstallationCard({
   formatDate: (value: string | null | undefined) => string;
   statusLabel: (status: string) => string;
 }) {
+ const styles=useFieldStyles(base_styles);
+
   const theme = useFieldTheme();
   const blocking = installation.issues?.filter((issue) => issue.status === 'open' && issue.blocks_completion).length ?? 0;
 
@@ -139,22 +159,16 @@ function InstallationCard({
         </View>
         <StatusPill status={installation.status} label={statusLabel(installation.status)} />
       </View>
-      <Text style={[styles.schedule, { color: theme.colors.primary }]}>{formatDate(installation.scheduled_date)}{installation.start_time ? ` · ${installation.start_time}` : ''}</Text>
+      <Text style={[styles.schedule, { color: theme.colors.primary }]}>{formatDate(installation.scheduled_date)}{installation.start_time ? ` Â· ${formatFieldTime(installation.start_time)}` : ''}</Text>
       <Text numberOfLines={2} style={styles.address}>{installation.customer?.address ?? t('No address')}</Text>
-      {blocking > 0 ? <Text style={styles.blockingText}>⚠ {t('{count} blocking issues must be resolved', { count: blocking })}</Text> : null}
-      <View style={styles.openRow}><Text style={[styles.openText, { color: theme.colors.primary }]}>{t('Open details')}</Text><Text style={[styles.openArrow, { color: theme.colors.primary }]}>→</Text></View>
+      {blocking > 0 ? <Text style={styles.blockingText}>âš  {t('{count} blocking issues must be resolved', { count: blocking })}</Text> : null}
+      <View style={styles.openRow}><Text style={[styles.openText, { color: theme.colors.primary }]}>{t('Open details')}</Text><Text style={[styles.openArrow, { color: theme.colors.primary }]}>â†’</Text></View>
     </Pressable>
   );
 }
 
-function localDateKey(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${now.getFullYear()}-${month}-${day}`;
-}
 
-const styles = StyleSheet.create({
+const base_styles=StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: fieldTheme.colors.background },
   container: { padding: 20, gap: 14, paddingBottom: 44 },
   summaryLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginTop: -2 },
