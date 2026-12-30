@@ -171,6 +171,14 @@ export async function replaceInstallationSnapshot(profile: MobileProfile, instal
   const now = new Date().toISOString();
 
   await db.withTransactionAsync(async () => {
+    // Deleting an installation cascades to its photos. Never replace unconfirmed evidence.
+    const pending = await db.getFirstAsync(
+      `SELECT 1 FROM installation_photos p JOIN installations i ON i.id = p.installation_id
+        WHERE i.company_id = ? AND i.user_id = ? AND p.sync_status <> 'uploaded' LIMIT 1`,
+      profile.company.id,
+      profile.user.id,
+    );
+    if (pending) throw new Error('Installation photos are waiting for upload.');
     await evictConflictingInstallationCaches(profile, installations);
 
     await db.runAsync(

@@ -92,12 +92,9 @@ async function processInstallationQueueInternal(
         case 'installation.photo.upload': {
           const mobileUuid = String(payload.mobileUuid);
           const photo = await getInstallationPhoto(mobileUuid);
-          if (!photo) {
-            await removeOperation(operation.operation_uuid);
-            continue;
-          }
+          if (!photo) throw new Error('Local installation photo was not found.');
           if (!photo.local_uri) {
-            if (photo.sync_status === 'uploaded') {
+            if (photo.sync_status === 'uploaded' && photo.server_id) {
               await removeOperation(operation.operation_uuid);
               continue;
             }
@@ -118,7 +115,8 @@ async function processInstallationQueueInternal(
             issueMobileUuid: photo.issue_mobile_uuid,
           });
           const serverPhoto = serverInstallation.photos.find((item) => item.mobile_uuid === mobileUuid);
-          await markInstallationPhotoUploaded({ localUuid: mobileUuid, serverId: serverPhoto?.id ?? null, remoteUrl: serverPhoto?.url ?? null });
+          if (!serverPhoto?.id) throw new Error('Server did not confirm the installation photo.');
+          await markInstallationPhotoUploaded({ localUuid: mobileUuid, serverId: serverPhoto.id, remoteUrl: serverPhoto.url ?? null });
           break;
         }
         case 'installation.field_event': {

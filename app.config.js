@@ -1,5 +1,5 @@
 const VERSION = '0.4.0';
-const BUILD_NUMBER = 12;
+const BUILD_NUMBER = 13;
 const PILOT_API = 'https://pilot.alumiflow.com/api/mobile/v1';
 const PRODUCTION_API = 'https://app.alumiflow.com/api/mobile/v1';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '10.0.2.2', '::1']);
