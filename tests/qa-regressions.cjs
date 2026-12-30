@@ -408,6 +408,66 @@ test('API aborts a stalled sync and reports a retryable transport failure', asyn
   await assert.rejects(pending, err => err.status === 0 && isTransientStatus(err.status));
 });
 
+async function installationFixture(t) {
+  const f = await surveyFixture();
+  t.after(() => f.sqlite.close());
+  const mocks = { '@/database/db': f.database, '@/database/survey-mutation': f.mutation,
+    '@/sync/queue': f.queue, 'expo-crypto': f.crypto };
+  for (const name of ['installation-photos', 'installation-events', 'installation-issues', 'installations']) {
+    mocks['@/database/repositories/' + name] = load('src/database/repositories/' + name + '.ts', mocks);
+  }
+  const repo = mocks['@/database/repositories/installations'];
+  const job = { id: 5, public_id: 'job-five', job_id: 7, job_number: 'JOB-7', job_title: 'Sliding door',
+    scheduled_date: '2026-12-30', estimated_end_date: null, start_time: null, end_time: null,
+    status: 'in_progress', version: 1, notes: null, started_at: null, completed_at: null, updated_at: null,
+    items: [], photos: [], issues: [], field_events: [] };
+  await repo.replaceInstallationSnapshot(f.profile, [job]);
+  const files = new Set();
+  const camera = load('src/installations/photos.ts', {
+    ...mocks,
+    'expo-image-picker': { getCameraPermissionsAsync: async () => ({ granted: true }),
+      launchCameraAsync: async () => ({ assets: [{ uri: 'camera.jpg' }] }) },
+    'expo-image-manipulator': { SaveFormat: { JPEG: 'jpeg' }, ImageManipulator: {
+      manipulate: () => ({ resize() {}, renderAsync: async () => ({ saveAsync: async () => ({ uri: 'temp.jpg' }) }) }),
+    } },
+    'expo-file-system/legacy': { documentDirectory: 'file:///docs/', makeDirectoryAsync: async () => {},
+      getInfoAsync: async () => ({ exists: true, size: 100 }), copyAsync: async ({to}) => files.add(to),
+      deleteAsync: async uri => files.delete(uri) },
+  });
+  return { ...f, repo, job, camera, files, capture: () => camera.captureInstallationPhotoLocal(f.profile, job, 'before') };
+}
+
+test('camera resume during sync preserves the photo and upload together', async t => {
+  const f = await installationFixture(t);
+  const sync = f.lock.withSurveyWriteLock(async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.files.size, 1);
+    await f.repo.replaceInstallationSnapshot(f.profile, [f.job]);
+  });
+  const [, uuid] = await Promise.all([sync, f.capture()]);
+  await assert.rejects(f.repo.replaceInstallationSnapshot(f.profile, []), /waiting for upload/);
+  const job = await f.repo.getInstallation(f.profile, 5);
+  assert.deepEqual(job.photos.map(photo => photo.mobile_uuid), [uuid]);
+  assert.ok(f.files.has(job.photos[0].local_uri));
+  assert.deepEqual((await f.queue.listQueuedOperations(f.profile)).map(op => op.resource_uuid), [uuid]);
+  await f.camera.removeUnsyncedInstallationPhoto(uuid);
+  assert.equal(f.files.size, 0);
+  assert.equal(await f.queue.getPendingOperationCount(f.profile), 0);
+  assert.equal((await f.repo.getInstallation(f.profile, 5)).photos.length, 0);
+});
+
+test('failed enqueue rolls back photo and reassignment rejects a stale camera result', async t => {
+  const f = await installationFixture(t);
+  f.sqlite.exec("CREATE TRIGGER fail_upload BEFORE INSERT ON sync_queue BEGIN SELECT RAISE(ABORT, 'queue failed'); END");
+  await assert.rejects(f.capture(), /queue failed/);
+  assert.equal((await f.repo.getInstallation(f.profile, 5)).photos.length, 0);
+  await f.repo.replaceInstallationSnapshot(f.profile, []);
+  assert.equal(await f.repo.getInstallation(f.profile, 5), null);
+  await assert.rejects(f.capture(), /Assignment changed/);
+  assert.equal(await f.queue.getPendingOperationCount(f.profile), 0);
+  assert.equal(f.files.size, 0);
+});
+
 test('an installation photo remains queued on 503 and retries with the original key', async () => {
   class ApiError extends Error { constructor(status) { super('service unavailable'); this.status = status; } }
   const calls = [];
@@ -417,11 +477,12 @@ test('an installation photo remains queued on 503 and retries with the original 
     'expo-file-system/legacy': { EncodingType: { Base64: 'base64' }, readAsStringAsync: async () => 'photo' },
     '@/database/repositories/installation-events': {}, '@/database/repositories/installation-issues': {},
     '@/database/repositories/installation-photos': {
-      getInstallationPhoto: async () => ({ local_uri: 'file:///test.jpg', type: 'after' }),
+      getInstallationPhoto: async () => calls.length === 3 ? null : ({ local_uri: 'file:///test.jpg', type: 'after' }),
       markInstallationPhotoStatus: async (_, state) => states.push(state),
       markInstallationPhotoUploaded: async ({serverId}) => states.push(serverId),
     },
     '@/sync/queue': {
+      markOperationFailed: async () => states.push('retained'),
       listQueuedOperations: async () => [{ action: 'installation.photo.upload', operation_uuid: 'op',
         resource_uuid: 'photo', payload_json: '{"installationId":5,"mobileUuid":"photo"}', idempotency_key: 'same' }],
       markOperationProcessing: async () => {}, resetOperationPending: async () => states.push('pending'),
@@ -430,6 +491,7 @@ test('an installation photo remains queued on 503 and retries with the original 
     '@/api/installations': { uploadInstallationPhotoRequest: async data => {
       calls.push(data.idempotencyKey);
       if (calls.length === 1) throw new ApiError(503);
+      if (calls.length === 3) return { photos: [] };
       return {photos:[{ mobile_uuid: 'photo', id: 9 }]};
     }},
   });
@@ -437,6 +499,10 @@ test('an installation photo remains queued on 503 and retries with the original 
   await processInstallationQueue({});
   assert.deepEqual(states, ['uploading', 'queued', 'pending', 'uploading', 9, 'removed']);
   assert.deepEqual(calls, ['same', 'same']);
+  states.length = 0;
+  await assert.rejects(processInstallationQueue({}), /did not confirm/);
+  await assert.rejects(processInstallationQueue({}), /was not found/);
+  assert.deepEqual(states, ['uploading', 'failed', 'retained', 'failed', 'retained']);
 });
 
 test('a late network probe cannot override a newer event and reachability recovers without a second event', async t => {

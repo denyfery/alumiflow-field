@@ -1,3 +1,5 @@
+import { getInstallation } from '@/database/repositories/installations';
+import { withSurveyMutation as withFieldMutation } from '@/database/survey-mutation';
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
@@ -45,23 +47,35 @@ export async function captureInstallationPhotoLocal(
   await FileSystem.copyAsync({ from: optimizedUri, to: targetUri });
   await FileSystem.deleteAsync(optimizedUri, { idempotent: true }).catch(() => undefined);
 
-  await insertQueuedInstallationPhoto({
-    localUuid,
-    installationId: installation.id,
-    type,
-    originalName: `installation-${installation.id}-${type}-${localUuid}.jpg`,
-    localUri: targetUri,
-    mime: 'image/jpeg',
-    issueMobileUuid,
-  });
-  await enqueueOperation(profile, {
-    resourceType: 'installation_photo',
-    resourceUuid: localUuid,
-    action: 'installation.photo.upload',
-    payload: { installationId: installation.id, mobileUuid: localUuid, issueMobileUuid },
-  });
+  try {
+    return await withFieldMutation(async () => {
+      const current = await getInstallation(profile, installation.id);
+      if (!current || !['in_progress', 'completed'].includes(current.status)
+        || (issueMobileUuid && !current.issues.some(issue => issue.mobile_uuid === issueMobileUuid))) {
+        throw new Error('Assignment changed. Photo was not saved.');
+      }
+      await insertQueuedInstallationPhoto({
+        localUuid,
+        installationId: installation.id,
+        type,
+        originalName: `installation-${installation.id}-${type}-${localUuid}.jpg`,
+        localUri: targetUri,
+        mime: 'image/jpeg',
+        issueMobileUuid,
+      });
+      await enqueueOperation(profile, {
+        resourceType: 'installation_photo',
+        resourceUuid: localUuid,
+        action: 'installation.photo.upload',
+        payload: { installationId: installation.id, mobileUuid: localUuid, issueMobileUuid },
+      });
 
-  return localUuid;
+      return localUuid;
+    });
+  } catch (error) {
+    await deleteInstallationLocalPhotoFile(targetUri);
+    throw error;
+  }
 }
 
 async function optimizePhoto(sourceUri: string, originalWidth: number | null): Promise<string> {
@@ -87,10 +101,13 @@ export async function deleteInstallationLocalPhotoFile(uri: string | null): Prom
 }
 
 export async function removeUnsyncedInstallationPhoto(localUuid: string): Promise<void> {
-  const photo = await getInstallationPhoto(localUuid);
-  if (!photo) return;
-  if (photo.sync_status === 'uploaded') throw new Error('Synced photos cannot be deleted from this Field release.');
-  await removeQueuedOperationsForResource('installation_photo', localUuid);
-  await deleteInstallationLocalPhotoFile(photo.local_uri);
-  await deleteInstallationPhotoLocal(localUuid);
+  const uri = await withFieldMutation(async () => {
+    const photo = await getInstallationPhoto(localUuid);
+    if (!photo) return null;
+    if (photo.sync_status === 'uploaded') throw new Error('Synced photos cannot be deleted from this Field release.');
+    await removeQueuedOperationsForResource('installation_photo', localUuid);
+    await deleteInstallationPhotoLocal(localUuid);
+    return photo.local_uri;
+  });
+  await deleteInstallationLocalPhotoFile(uri);
 }

@@ -4,7 +4,7 @@ import { FieldIcon } from '@/components/field-icon';
 import { useReducedMotion } from '@/ui/use-reduced-motion';
 import { useFieldTheme, useFieldStyles } from '@/ui/theme-provider';
 import { WorkSteps, JobContacts } from '@/components/workshop-kit';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Modal } from 'react-native';
@@ -14,6 +14,7 @@ import { fieldTheme } from '@/ui/theme';
 import { useSession } from '@/auth/session-provider';
 import { FieldContactActions } from '@/components/field-contact-actions';
 import { FieldActionButton, FieldErrorCard, FieldHeader, LoadingCards, StatusPill, SyncStatusCard } from '@/components/field-ui';
+import { withSurveyWriteLock } from '@/database/survey-write-lock';
 import { getInstallation } from '@/database/repositories/installations';
 import { completeInstallationLocal, reportInstallationIssueLocal, startInstallationLocal } from '@/installations/actions';
 import { SignaturePad } from '@/installations/signature-pad';
@@ -33,7 +34,9 @@ export default function InstallationDetailScreen() {
   const { profile } = useSession();
   const { connectivity, revision, syncNow, error: syncError } = useSync();
   const { t, formatDate, formatDateTime, statusLabel, locationLabel, businessLabel } = useFieldI18n();
-  const [installation, setInstallation] = useState<MobileInstallation | null>(null);
+  const requestId = useRef(0);
+  const [installation, setInstallation] = useState<MobileInstallation | null | undefined>();
+  const [loadFailed, setLoadFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [completionEvidence, setCompletionEvidence] = useState<FieldLocationEvidence | null>(null);
@@ -53,13 +56,42 @@ export default function InstallationDetailScreen() {
   const [issueCustomerInformed, setIssueCustomerInformed] = useState(false);
 
   const load = useCallback(async () => {
-    if (!profile || !Number.isFinite(installationId)) return;
-    setInstallation(await getInstallation(profile, installationId));
+    const request = ++requestId.current;
+    if (!profile) return;
+    try {
+      const result = Number.isFinite(installationId)
+        ? await withSurveyWriteLock(() => getInstallation(profile, installationId))
+        : null;
+      if (request !== requestId.current) return;
+      setLoadFailed(false);
+      setInstallation(result);
+    } catch {
+      if (request !== requestId.current) return;
+      setLoadFailed(true);
+      setInstallation(null);
+    }
   }, [profile, installationId]);
-  useFocusEffect(useCallback(() => { load().catch(() => undefined); }, [load, revision]));
 
-  if (!profile || !installation) {
+  useFocusEffect(useCallback(() => {
+    void load();
+    return () => { requestId.current++; };
+  }, [load, revision]));
+
+  if (!profile || installation === undefined) {
     return <SafeAreaView style={styles.safeArea}><View style={styles.loadingWrap}><LoadingCards count={2} /></View></SafeAreaView>;
+  }
+  if (installation === null) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={styles.container}>
+          <FieldHeader title={t('My Installations')} />
+          {loadFailed
+            ? <FieldErrorCard error={t('Unable to load installation.')} onRetry={load} />
+            : <Text style={styles.muted}>{t('This installation is no longer in your task list.')}</Text>}
+          <FieldActionButton label={t('Back to tasks')} onPress={() => router.replace('/(field)/tasks')} />
+        </View>
+      </SafeAreaView>
+    );
   }
   const currentProfile = profile;
   const currentInstallation = installation;
@@ -72,14 +104,14 @@ export default function InstallationDetailScreen() {
   async function startInstallation() {
     setBusy(true); setActionError(null);
     try { await ensureLocationPermission(t); await startInstallationLocal(currentProfile, currentInstallation, await captureFieldLocation()); await afterMutation(); }
-    catch (error) { setActionError(error instanceof Error ? error.message : t('Failed to start installation.')); }
+    catch (error) { setActionError(error instanceof Error ? t(error.message) : t('Failed to start installation.')); }
     finally { setBusy(false); }
   }
 
   async function capturePhoto(type: 'before' | 'after' | 'issue', issueMobileUuid: string | null = null) {
     setBusy(true); setActionError(null);
     try { if (!await ensureCameraPermission(t)) return; const captured = await captureInstallationPhotoLocal(currentProfile, currentInstallation, type, issueMobileUuid); if (captured) await afterMutation(); }
-    catch (error) { setActionError(error instanceof Error ? error.message : t('Failed to capture installation photo.')); }
+    catch (error) { setActionError(error instanceof Error ? t(error.message) : t('Failed to capture installation photo.')); }
     finally { setBusy(false); }
   }
 
@@ -90,7 +122,7 @@ export default function InstallationDetailScreen() {
       { text: t('Delete'), style: 'destructive', onPress: async () => {
         setBusy(true); setActionError(null);
         try { await removeUnsyncedInstallationPhoto(photo.mobile_uuid!); await load(); }
-        catch (error) { setActionError(error instanceof Error ? error.message : t('Failed to delete local photo.')); }
+        catch (error) { setActionError(error instanceof Error ? t(error.message) : t('Failed to delete local photo.')); }
         finally { setBusy(false); }
       } },
     ]);
@@ -111,7 +143,7 @@ export default function InstallationDetailScreen() {
       setIssueTitle(''); setIssueDescription(''); setIssueCategory('material'); setIssueSeverity('medium');
       setIssueCanContinue(true); setIssueCustomerInformed(false); setShowIssueForm(false);
       await afterMutation();
-    } catch (error) { setActionError(error instanceof Error ? error.message : t('Failed to report issue.')); }
+    } catch (error) { setActionError(error instanceof Error ? t(error.message) : t('Failed to report issue.')); }
     finally { setBusy(false); }
   }
 
@@ -124,7 +156,7 @@ export default function InstallationDetailScreen() {
       await ensureLocationPermission(t);
       setCompletionEvidence(await captureFieldLocation());
     }
-    catch (error) { setActionError(error instanceof Error ? error.message : t('Failed to prepare installation evidence.')); }
+    catch (error) { setActionError(error instanceof Error ? t(error.message) : t('Failed to prepare installation evidence.')); }
     finally { setBusy(false); }
   }
 
@@ -147,7 +179,7 @@ export default function InstallationDetailScreen() {
       setCompletionEvidence(null);
       await afterMutation();
     }
-    catch (error) { setActionError(error instanceof Error ? error.message : t('Failed to complete installation.')); }
+    catch (error) { setActionError(error instanceof Error ? t(error.message) : t('Failed to complete installation.')); }
     finally { setBusy(false); }
   }
 
