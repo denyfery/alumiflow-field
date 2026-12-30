@@ -137,7 +137,7 @@ export function SyncStatusCard({ compact = false, onSynced }: { compact?: boolea
  const styles=useFieldStyles(base_styles);
 
   const theme = useFieldTheme();
-  const { status, connectivity, lastSyncAt, pendingCount, error, syncNow } = useSync();
+  const { status, connectivity, lastSyncAt, pendingCount, error, recovered, syncNow } = useSync();
   const { t, formatDateTime } = useFieldI18n();
 
   const offline = connectivity === 'offline' || status === 'offline';
@@ -153,7 +153,7 @@ export function SyncStatusCard({ compact = false, onSynced }: { compact?: boolea
         ? t('Sync needs attention')
         : pendingCount > 0
           ? t('{count} changes waiting to sync', { count: pendingCount })
-          : t('All data synced');
+          : t(recovered ? 'Synced with server changes' : 'All data synced');
 
   const message = retrying ? t('Server unavailable. Changes are saved on this device.') : offline
     ? t('Your data stays safe on this device and will sync when connection returns.')
