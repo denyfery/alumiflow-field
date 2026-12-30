@@ -583,8 +583,11 @@ test('home distinguishes overdue, upcoming, empty and all-completed without dupl
   const empty=buildHomeBriefing([],[],'2026-11-11');assert.equal(empty.ratio,0);assert.equal(empty.allComplete,false);
 });
 
+const fieldTranslations = load('src/i18n/index.ts');
+const { fieldSyncFeedback: feedback, unsentChanges } = load('src/ui/field-sync-feedback.ts', { '@/i18n': fieldTranslations });
+
 test('shared sync feedback keeps normal states compact and actions explicit', () => {
-  const { fieldSyncFeedback } = load('src/ui/field-sync-feedback.ts');
+  const fieldSyncFeedback = state => feedback(state, 'id');
   const state = { status: 'idle', connectivity: 'online', pendingCount: 0, error: null };
   assert.deepEqual(fieldSyncFeedback(state), { kind: 'saved', text: 'Tersimpan' });
   assert.deepEqual(fieldSyncFeedback({ ...state, status: 'syncing', pendingCount: 3 }),
@@ -595,6 +598,83 @@ test('shared sync feedback keeps normal states compact and actions explicit', ()
     { kind: 'error', text: 'Gagal menyinkronkan', action: 'Coba lagi' });
   assert.deepEqual(fieldSyncFeedback({ ...state, connectivity: 'offline', status: 'error', pendingCount: 3 }),
     { kind: 'offline', text: 'Offline. Perubahan tersimpan di perangkat' });
+});
+
+test('SQLite replay after a survey version conflict clears the queue and reports recovery once', async t => {
+  const f = await surveyFixture();
+  t.after(() => f.sqlite.close());
+  class ApiError extends Error { status = 409; }
+  const attempts = [];
+  const { processSurveyQueue } = load('src/sync/survey-operations.ts', {
+    '@/sync/scheduler': { isTransientStatus }, '@/api/client': { ApiError },
+    'expo-file-system/legacy': {}, '@/sync/queue': f.queue,
+    '@/database/repositories/survey-photos': f.photos, '@/database/repositories/field-events': f.events,
+    '@/api/surveys': {
+      surveyDetailRequest: async () => ({ status: 'scheduled', version: 2 }),
+      startSurveyRequest: async (id, version, key) => {
+        attempts.push({ id, version, key });
+        if (version === 1) throw new ApiError('version conflict');
+      },
+    },
+  });
+  await f.queue.enqueueOperation(f.profile, {
+    resourceType: 'survey', resourceUuid: '1', action: 'survey.start', payload: { surveyId: 1, version: 1 },
+  });
+  const { completedSync, visibleSyncPhase } = load('src/sync/sync-phase.ts');
+  const result = await processSurveyQueue(f.profile);
+  assert.deepEqual(attempts.map(a => a.version), [1, 2]);
+  assert.notEqual(attempts[0].key, attempts[1].key);
+  const count = await f.queue.getPendingOperationCount(f.profile);
+  assert.equal(count, 0);
+  assert.deepEqual(visibleSyncPhase(completedSync(result), false, count), {
+    status: 'idle', recovered: true, error: null,
+  });
+  const next = await processSurveyQueue(f.profile);
+  assert.equal(visibleSyncPhase(completedSync(next), false, 0).recovered, false);
+  assert.equal(attempts.length, 2);
+});
+
+test('recovered conflicts do not populate diagnostics errors or offer a retry', () => {
+  const { completedSync, visibleSyncPhase } = load('src/sync/sync-phase.ts');
+  const phase = completedSync({ notice: 'Server version changed. Local changes replayed.' });
+  const state = (pendingCount, offline = false) => ({
+    ...visibleSyncPhase(phase, offline, pendingCount), pendingCount, connectivity: offline ? 'offline' : 'online',
+  });
+  assert.equal(state(0).error, null);
+  assert.equal(state(0).status, 'idle');
+  assert.deepEqual(feedback(state(0), 'en'), { kind: 'saved', text: 'Synced with server changes' });
+  assert.deepEqual(feedback(state(0), 'id'), { kind: 'saved', text: 'Tersinkron dengan perubahan di server' });
+  assert.equal(state(1).recovered, false);
+  assert.equal(feedback(state(1), 'en').kind, 'pending');
+  assert.equal(feedback(state(0, true), 'en').kind, 'offline');
+  assert.equal(visibleSyncPhase(completedSync({ notice: null }), false, 0).recovered, false);
+  for (const status of ['error', 'retrying']) {
+    const visible = visibleSyncPhase({ status, error: 'Upload failed' }, false, 0);
+    assert.equal(visible.error, 'Upload failed');
+    assert.equal(visible.recovered, false);
+    const label = feedback({ ...visible, pendingCount: 0, connectivity: 'online' }, 'en');
+    assert.equal(label.kind, status === 'error' ? 'error' : 'pending');
+    assert.equal(label.action, status === 'error' ? 'Try again' : 'Sync');
+  }
+});
+
+test('sync labels and completion summaries follow the account language and task', () => {
+  const state = { status: 'idle', connectivity: 'online', pendingCount: 0, error: null };
+  assert.deepEqual(feedback(state, 'en'), { kind: 'saved', text: 'Saved' });
+  assert.equal(feedback({ ...state, status: 'syncing' }, 'en').text, 'Syncing…');
+  assert.equal(feedback({ ...state, connectivity: 'offline' }, 'en').text, 'Offline. Changes saved on this device');
+  assert.equal(unsentChanges('en', 1), '1 unsent change');
+  assert.equal(unsentChanges('en', 2), '2 unsent changes');
+  assert.equal(unsentChanges('id', 0), '0 perubahan belum terkirim');
+  for (const [folder, key, label] of [
+    ['surveys', 'Survey summary', 'Ringkasan survei'],
+    ['installations', 'Installation summary', 'Ringkasan pemasangan'],
+  ]) {
+    const screen = fs.readFileSync(path.join(root, 'app/(field)', folder, '[id].tsx'), 'utf8');
+    assert.ok(screen.includes(`t('${key}')`));
+    assert.equal(fieldTranslations.t('id', key), label);
+    assert.equal(fieldTranslations.t('en', key), key);
+  }
 });
 
 test('task history groups the last 30 local dates by completion or cancellation', () => {

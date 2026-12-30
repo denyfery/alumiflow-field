@@ -304,7 +304,7 @@ export default function SurveyDetailScreen() {
 
         {survey.status === 'in_progress' && completionEvidence && (
           <View style={styles.reviewCard}>
-            <Text style={styles.reviewEyebrow}>{t('Completion Evidence')}</Text>
+            <Text style={styles.reviewEyebrow}>{t('Survey summary')}</Text>
             <Text style={styles.reviewTitle}>{t('Review before completion')}</Text>
             <Text style={styles.reviewLine}>{t('{count} measurement items', { count: survey.items.length })}</Text>
             <Text style={styles.reviewLine}>{t('{count} survey photos', { count: survey.photos.length })}</Text>

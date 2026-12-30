@@ -3,7 +3,8 @@ import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'rea
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FieldIcon } from '@/components/field-icon';
 import { useSync } from '@/sync/sync-provider';
-import { fieldSyncFeedback } from '@/ui/field-sync-feedback';
+import { fieldSyncFeedback, unsentChanges } from '@/ui/field-sync-feedback';
+import { useFieldI18n } from '@/i18n/use-field-i18n';
 import { useFieldTheme } from '@/ui/theme-provider';
 import { useReducedMotion } from '@/ui/use-reduced-motion';
 
@@ -13,13 +14,14 @@ export function FieldSyncStatus({ date, onSynced }: { date?: string; onSynced?: 
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);
-  const state = fieldSyncFeedback(sync);
+  const { locale, dateLocale, t } = useFieldI18n();
+  const state = fieldSyncFeedback(sync, locale);
   const compact = state.kind === 'saved' || state.kind === 'syncing';
 
   const run = () => { void sync.syncNow().then(() => onSynced?.()).catch(() => undefined); };
   const lastSync = sync.lastSyncAt ? new Date(sync.lastSyncAt) : null;
   const lastTime = lastSync && !Number.isNaN(lastSync.getTime())
-    ? new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(lastSync).replace(':', '.')
+    ? new Intl.DateTimeFormat(dateLocale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(lastSync)
     : null;
   const tone = state.kind === 'error' ? c.danger : state.kind === 'pending' ? c.warning : c.textMuted;
   const background = state.kind === 'error' ? c.dangerSoft : state.kind === 'pending' ? c.warningSoft : c.surfaceMuted;
@@ -29,7 +31,7 @@ export function FieldSyncStatus({ date, onSynced }: { date?: string; onSynced?: 
       {date && <Text style={[s.caption, { color: c.textMuted }]}>{date}</Text>}
       {date && compact && <Text accessible={false} style={[s.caption, { color: c.textMuted }]}>·</Text>}
       {compact && <Pressable accessibilityRole="button" accessibilityLabel={state.text}
-        accessibilityHint="Buka rincian dan sinkronkan" hitSlop={{ top: 12, bottom: 12, left: 6, right: 6 }}
+        accessibilityHint={t('Open sync details and sync now')} hitSlop={{ top: 12, bottom: 12, left: 6, right: 6 }}
         style={({ pressed }) => [s.indicator, pressed && s.pressed]}
         onPress={() => { setOpen(true); if (state.kind !== 'syncing') run(); }}>
         {state.kind === 'syncing' ? <ActivityIndicator size={14} color={c.primary} />
@@ -51,13 +53,13 @@ export function FieldSyncStatus({ date, onSynced }: { date?: string; onSynced?: 
         <View accessibilityViewIsModal onAccessibilityEscape={() => setOpen(false)}
           style={[s.sheet, { backgroundColor: c.surface, paddingBottom: Math.max(18, insets.bottom + 10) }]}>
           <View style={s.sheetHeading}>
-            <Text accessibilityRole="header" style={[s.sheetTitle, { color: c.text }]}>Sinkronisasi</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Tutup rincian sinkronisasi" onPress={() => setOpen(false)} style={s.close}>
+            <Text accessibilityRole="header" style={[s.sheetTitle, { color: c.text }]}>{t('Synchronization')}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('Close sync details')} onPress={() => setOpen(false)} style={s.close}>
               <FieldIcon name="x" color={c.textMuted} />
             </Pressable>
           </View>
-          <Text style={[s.sheetText, { color: c.text }]}>{lastTime ? `Terakhir sinkron ${lastTime}` : 'Belum pernah sinkron'}</Text>
-          <Text style={[s.sheetText, { color: c.textMuted }]}>{sync.pendingCount} perubahan belum terkirim</Text>
+          <Text style={[s.sheetText, { color: c.text }]}>{lastTime ? t('Last synced {time}', { time: lastTime }) : t('Never synced')}</Text>
+          <Text style={[s.sheetText, { color: c.textMuted }]}>{unsentChanges(locale, sync.pendingCount)}</Text>
           <Text accessibilityLiveRegion="polite" style={[s.caption, { color: c.textMuted }]}>{state.text}</Text>
         </View>
       </View>
@@ -72,7 +74,8 @@ export function FieldSyncFeedback({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState(false);
   const wasInterrupted = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const { kind } = fieldSyncFeedback(sync);
+  const { locale, t } = useFieldI18n();
+  const { kind } = fieldSyncFeedback(sync, locale);
   useEffect(() => {
     if (kind === 'offline' || kind === 'error') {
       wasInterrupted.current = true;
@@ -90,7 +93,7 @@ export function FieldSyncFeedback({ children }: { children: ReactNode }) {
     {children}
     {toast && kind === 'saved' && <View pointerEvents="none" style={[s.toast, { bottom: bottom + 76, backgroundColor: c.successSoft, borderColor: c.successBorder }]}>
       <FieldIcon name="check" color={c.success} size={17} />
-      <Text accessibilityLiveRegion="polite" style={[s.actionText, { color: c.text }]}>Tersinkron</Text>
+      <Text accessibilityLiveRegion="polite" style={[s.actionText, { color: c.text }]}>{t('Synced')}</Text>
     </View>}
   </>;
 }

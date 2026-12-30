@@ -2,6 +2,7 @@ type Translator = (key: string, vars?: Record<string, string | number>) => strin
 
 export function friendlyFieldError(error: string | null | undefined, t: Translator): string | null {
   if (!error) return null;
+  if (error === 'Sync failed') return t('Sync failed');
   const value = error.toLowerCase();
 
   if (value.includes('409') || value.includes('conflict') || value.includes('version conflict')) {
