@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,7 +16,12 @@ export function FieldSyncStatus({ date, onSynced }: { date?: string; onSynced?: 
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);
   const { locale, dateLocale, t } = useFieldI18n();
-  const state = fieldSyncFeedback(sync, locale);
+  const conflict = sync.connectivity === 'online' && sync.status === 'idle' ? sync.conflicts[0] : undefined;
+  const state = conflict ? {
+    kind: 'pending' as const,
+    text: conflict.server.survey_number + (locale === 'en' ? ' · Changes differ' : ' · Data berbeda'),
+    action: locale === 'en' ? 'Review' : 'Tinjau',
+  } : fieldSyncFeedback(sync, locale);
   const compact = state.kind === 'saved' || state.kind === 'syncing';
 
   const run = () => { void sync.syncNow().then(() => onSynced?.()).catch(() => undefined); };
@@ -42,7 +48,9 @@ export function FieldSyncStatus({ date, onSynced }: { date?: string; onSynced?: 
     {!compact && <View style={[s.banner, { backgroundColor: background }]}>
       <FieldIcon name={state.kind === 'offline' ? 'cloud' : 'alert'} size={19} color={tone} />
       <Text accessibilityLiveRegion="polite" style={[s.bannerText, { color: tone }]}>{state.text}</Text>
-      {'action' in state && <Pressable accessibilityRole="button" onPress={run}
+      {'action' in state && <Pressable accessibilityRole="button" onPress={conflict
+        ? () => router.push({ pathname: '/surveys/[id]', params: { id: String(conflict.server.id) } })
+        : run}
         style={({ pressed }) => [s.bannerAction, pressed && s.pressed]}>
         <Text style={[s.actionText, { color: tone }]}>{state.action}</Text>
       </Pressable>}

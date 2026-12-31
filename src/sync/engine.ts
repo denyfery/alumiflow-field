@@ -14,9 +14,11 @@ import { getSyncState, setSyncState } from '@/database/repositories/sync-state';
 import { processInstallationQueue } from '@/sync/installation-operations';
 import { getPendingOperationCount } from '@/sync/queue';
 import { processSurveyQueue } from '@/sync/survey-operations';
+import type { SurveyConflict } from '@/sync/survey-conflicts';
 import type { MobileProfile } from '@/types/api';
 
 export type FieldSyncResult = {
+  conflicts: SurveyConflict[];
   serverTime: string;
   pendingCount: number;
   surveySyncEnabled: boolean;
@@ -54,6 +56,7 @@ async function runFieldSyncLocked(profile: MobileProfile): Promise<FieldSyncResu
   let surveyCount = 0;
   let installationCount = 0;
   let productCount = 0;
+  const conflicts: SurveyConflict[] = [];
   const notices: string[] = [];
 
   if (bootstrap.capabilities.survey_sync && effectiveProfile.workspaces.includes('surveys')) {
@@ -63,12 +66,18 @@ async function runFieldSyncLocked(profile: MobileProfile): Promise<FieldSyncResu
       surveySnapshotRequest(),
       productSnapshotRequest(),
     ]);
+    const preserve = new Set(surveyQueueResult.conflicts.keys());
     for (const survey of surveySnapshot.surveys) {
+      const operation = surveyQueueResult.conflicts.get(survey.id);
+      if (operation) {
+        conflicts.push({ operation, server: survey });
+        continue;
+      }
       const local = await listSurveyPhotos(survey.id);
       const photos = (survey.photos ?? []).map(photo => ({ ...photo, local_uri: local.find(cached => (photo.mobile_uuid && cached.mobile_uuid === photo.mobile_uuid) || cached.id === photo.id)?.local_uri ?? null }));
       survey.photos = await cacheServerPhotos(effectiveProfile, 'surveys', survey.id, photos);
     }
-    await replaceSurveySnapshot(effectiveProfile, surveySnapshot.surveys);
+    await replaceSurveySnapshot(effectiveProfile, surveySnapshot.surveys, preserve);
     const previews = await cacheServerPhotos(effectiveProfile, 'surveys', 0, productSnapshot.products.map(product => ({ id:product.id, mobile_uuid:`product:${product.id}:${product.updated_at??''}`, url:product.image_url??null })));
     await replaceProducts(effectiveProfile, productSnapshot.products.map(product => ({...product,image_url:previews.find(photo=>photo.id===product.id)?.local_uri??product.image_url??null})));
     surveyCount = surveySnapshot.surveys.length;
@@ -98,6 +107,7 @@ async function runFieldSyncLocked(profile: MobileProfile): Promise<FieldSyncResu
   await setSyncState('last_sync_at', checkpoint.server_time);
 
   return {
+    conflicts,
     serverTime: checkpoint.server_time,
     pendingCount,
     surveySyncEnabled: bootstrap.capabilities.survey_sync,

@@ -438,4 +438,11 @@ export async function initializeDatabase(): Promise<void> {
     });
   }
 
+  if (currentVersion < 11) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync('ALTER TABLE surveys ADD COLUMN assignment_hidden INTEGER NOT NULL DEFAULT 0;');
+      await db.runAsync('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', 11, new Date().toISOString());
+    });
+  }
+
 }

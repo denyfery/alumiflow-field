@@ -143,20 +143,32 @@ async function evictConflictingSurveyCaches(profile: MobileProfile, surveys: Mob
   }
 }
 
-export async function replaceSurveySnapshot(profile: MobileProfile, surveys: MobileSurvey[]): Promise<void> {
+export async function replaceSurveySnapshot(profile: MobileProfile, surveys: MobileSurvey[], preserve = new Set<number>()): Promise<void> {
   const db = await getDatabase();
   const now = new Date().toISOString();
 
   await db.withTransactionAsync(async () => {
     await evictConflictingSurveyCaches(profile, surveys);
 
+    // Revoked assignments must disappear, but their offline evidence still belongs to this user.
+    const assigned = new Set(surveys.map(survey => survey.id));
+    for (const id of preserve) {
+      await db.runAsync(
+        'UPDATE surveys SET assignment_hidden = ? WHERE company_id = ? AND user_id = ? AND id = ?',
+        assigned.has(id) ? 0 : 1, profile.company.id, profile.user.id, id,
+      );
+    }
+
     await db.runAsync(
-      'DELETE FROM surveys WHERE company_id = ? AND user_id = ?',
+      'DELETE FROM surveys WHERE company_id = ? AND user_id = ?' +
+        (preserve.size ? ' AND id NOT IN (' + [...preserve].map(() => '?').join(',') + ')' : ''),
       profile.company.id,
       profile.user.id,
+      ...preserve,
     );
 
     for (const survey of surveys) {
+      if (preserve.has(survey.id)) continue;
       await db.runAsync(
         `INSERT INTO surveys (
           id, public_id, user_id, company_id, survey_number, survey_date, scheduled_time,
@@ -222,7 +234,7 @@ export async function listSurveys(profile: MobileProfile): Promise<MobileSurvey[
     `SELECT id, public_id, survey_number, survey_date, scheduled_time, address, notes,
             status, version, started_at, completed_at, server_updated_at, customer_json
        FROM surveys
-      WHERE company_id = ? AND user_id = ?
+      WHERE company_id = ? AND user_id = ? AND assignment_hidden = 0
       ORDER BY survey_date, COALESCE(scheduled_time, '23:59'), id`,
     profile.company.id,
     profile.user.id,
@@ -236,7 +248,7 @@ export async function getSurvey(profile: MobileProfile, surveyId: number): Promi
     `SELECT id, public_id, survey_number, survey_date, scheduled_time, address, notes,
             status, version, started_at, completed_at, server_updated_at, customer_json
        FROM surveys
-      WHERE company_id = ? AND user_id = ? AND id = ?`,
+      WHERE company_id = ? AND user_id = ? AND assignment_hidden = 0 AND id = ?`,
     profile.company.id,
     profile.user.id,
     surveyId,
@@ -251,7 +263,7 @@ export async function getSurveyByPublicId(profile: MobileProfile, publicId: stri
     `SELECT id, public_id, survey_number, survey_date, scheduled_time, address, notes,
             status, version, started_at, completed_at, server_updated_at, customer_json
        FROM surveys
-      WHERE company_id = ? AND user_id = ? AND public_id = ?`,
+      WHERE company_id = ? AND user_id = ? AND assignment_hidden = 0 AND public_id = ?`,
     profile.company.id,
     profile.user.id,
     publicId,

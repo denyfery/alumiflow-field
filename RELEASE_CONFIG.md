@@ -32,8 +32,8 @@ This prevents a release build from accidentally shipping with the local developm
 Field 0.4 Pilot testing build:
 
 - Version: `0.4.0`
-- Android `versionCode`: `14`
-- iOS `buildNumber`: `14`
+- Android `versionCode`: `15`
+- iOS `buildNumber`: `15`
 
 Bump the build number for every distributed binary.
 
