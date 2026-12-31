@@ -5,7 +5,7 @@ const path = require('node:path');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 function load(file, mocks = {}) {
-  const code = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const module = { exports: {} };
   new Function('require', 'module', 'exports', code)(name => {
     if (name in mocks) return mocks[name];
@@ -891,4 +891,186 @@ test('assignment watch aborts late responses after logout or backgrounding', asy
   finish({ revision: 'new' });
   await settle();
   assert.equal(updates, 0);
+});
+
+async function conflictFixture(t) {
+  const f = await surveyFixture();
+  t.after(() => f.sqlite.close());
+  const profile = { ...f.profile, workspaces: ['surveys', 'installations'], permissions: [] };
+  const item = { id: 26, mobile_uuid: 'panel', product_id: null, product_name: 'Panel', group_code: null,
+    group_title: null, measurements: {}, quantity: 5, notes: 'server', sort_order: 0, billing_unit: 'unit', volume: null };
+  const server = { ...f.survey, version: 5, items: [item] };
+  const next = { ...f.survey, id: 2, public_id: 'push-10', survey_number: 'SRV-10' };
+  const payload = { surveyId: 1, mobileUuid: 'panel', version: 4, quantity: 2, notes: 'phone', productName: 'Panel' };
+  await f.surveys.upsertSurveyItemLocal({ ...payload, localUuid: 'panel', measurements: {}, productId: null });
+  await f.queue.enqueueOperation(profile, { resourceType: 'survey_item', action: 'survey.item.upsert', payload });
+  const [old] = await f.queue.listQueuedOperations(profile);
+  await f.queue.markOperationFailed(old.operation_uuid, 'Survey berubah di server (server version 5, device version 4).');
+  class ApiError extends Error { status = 409; }
+  const calls = [];
+  const api = {
+    surveyDetailRequest: async () => structuredClone(server),
+    surveySnapshotRequest: async () => ({ surveys: structuredClone([server, next]) }),
+    upsertSurveyItemRequest: async data => {
+      calls.push(data);
+      if (data.surveyId !== 1) return;
+      if (data.version !== server.version) throw new ApiError('version conflict');
+      server.version++;
+      item.quantity = data.quantity;
+      item.notes = data.notes;
+    },
+  };
+  const deps = {
+    '@/database/db': f.database, '@/database/survey-write-lock': f.lock,
+    '@/database/repositories/surveys': f.surveys, '@/database/repositories/survey-photos': f.photos,
+    '@/database/repositories/field-events': f.events, '@/sync/queue': f.queue, '@/api/surveys': api,
+    '@/sync/scheduler': { isTransientStatus }, '@/api/client': { ApiError }, 'expo-file-system/legacy': {},
+  };
+  deps['@/sync/survey-operations'] = load('src/sync/survey-operations.ts', deps);
+  const resolver = load('src/sync/survey-conflicts.ts', deps);
+  const checkpoints = [];
+  const installations = [];
+  const engine = load('src/sync/engine.ts', {
+    ...deps, '@/device/identity': { getOrCreateDeviceUuid: async () => 'test' },
+    '@/sync/photo-cache': { cacheServerPhotos: async () => [] },
+    '@/api/products': { productSnapshotRequest: async () => ({ products: [] }) },
+    '@/database/repositories/products': { replaceProducts: async () => {} },
+    '@/database/repositories/sync-state': { getSyncState: async () => null, setSyncState: async () => {} },
+    '@/database/repositories/installation-photos': {},
+    '@/sync/installation-operations': { processInstallationQueue: async () => ({ notice: null }) },
+    '@/api/installations': { installationSnapshotRequest: async () => ({ installations: [] }) },
+    '@/database/repositories/installations': { replaceInstallationSnapshot: async () => installations.push(true) },
+    '@/api/sync': {
+      syncBootstrapRequest: async () => ({ profile, capabilities: { survey_sync: true, installation_sync: true }, assignment_revision: 'new' }),
+      syncCheckpointRequest: async input => { checkpoints.push(input.pendingOperationsCount); return { server_time: 'now' }; },
+    },
+  });
+  return { ...f, ...resolver, profile, server, payload, old, calls, installations, checkpoints,
+    sync: () => engine.runFieldSync(profile) };
+}
+
+test('R02: blocked item survives snapshots while push target, other writes and installation refresh proceed', async t => {
+  const f = await conflictFixture(t);
+  await f.photos.insertQueuedSurveyPhoto({ localUuid: 'evidence', surveyId: 1, category: 'location',
+    originalName: 'a.jpg', localUri: 'file:///a.jpg', mime: 'image/jpeg' });
+  await f.queue.enqueueOperation(f.profile, { resourceType: 'survey_photo', action: 'survey.photo.upload',
+    payload: { surveyId: 1, mobileUuid: 'evidence' } });
+  await f.queue.enqueueOperation(f.profile, { resourceType: 'survey_item', action: 'survey.item.upsert',
+    payload: { ...f.payload, surveyId: 2, mobileUuid: 'other' } });
+  const result = await f.sync();
+  assert.equal(result.assignmentRevision, 'new');
+  assert.equal(result.conflicts.length, 1);
+  assert.equal((await f.surveys.getSurveyByPublicId(f.profile, 'push-10')).id, 2);
+  assert.equal((await f.surveys.getSurvey(f.profile, 1)).items[0].quantity, 2);
+  assert.equal((await f.photos.getSurveyPhoto('evidence')).local_uri, 'file:///a.jpg');
+  await f.sync();
+  assert.deepEqual(f.calls.map(c => c.surveyId), [1, 2]);
+  assert.deepEqual(f.checkpoints, [2, 2]);
+  assert.equal(f.installations.length, 2);
+  assert.equal(f.server.items[0].quantity, 5);
+});
+
+for (const choice of ['local', 'server']) {
+  test('R02: explicit ' + choice + ' choice survives repeated sync without duplication', async t => {
+    const f = await conflictFixture(t);
+    const [review] = (await f.sync()).conflicts;
+    const values = f.conflictValues(review);
+    assert.equal(values.remote.quantity, 5);
+    assert.equal(values.local.quantity, 2);
+    assert.equal(await f.resolveSurveyConflict(f.profile, review, choice), true);
+    assert.equal(await f.resolveSurveyConflict(f.profile, review, choice), false);
+    assert.equal((await f.sync()).pendingCount, 0);
+    assert.equal((await f.sync()).conflicts.length, 0);
+    const saved = await f.surveys.getSurvey(f.profile, 1);
+    assert.equal(saved.items.length, 1);
+    assert.equal(saved.items[0].quantity, choice === 'local' ? 2 : 5);
+    assert.equal(f.calls.length, choice === 'local' ? 2 : 1);
+    if (choice === 'local') {
+      assert.equal(f.calls[1].version, 5);
+      assert.notEqual(f.calls[1].idempotencyKey, f.old.idempotency_key);
+    }
+  });
+}
+
+test('R02: stale review and revoked assignment cannot resolve or discard queued evidence', async t => {
+  const f = await conflictFixture(t);
+  const [review] = (await f.sync()).conflicts;
+  f.server.version++;
+  assert.equal(await f.resolveSurveyConflict(f.profile, review, 'server'), false);
+  await f.surveys.replaceSurveySnapshot(f.profile, [], new Set([1]));
+  assert.equal(await f.surveys.getSurveyByPublicId(f.profile, 'survey-one'), null);
+  assert.equal((await f.surveys.listSurveys(f.profile)).length, 0);
+  assert.equal(await f.resolveSurveyConflict(f.profile, review, 'local'), false);
+  assert.equal(await f.queue.getPendingOperationCount(f.profile), 1);
+  await f.sync();
+  assert.equal((await f.surveys.getSurvey(f.profile, 1)).items[0].quantity, 2);
+});
+
+test('R02: queued edits require individual review even if a later version matches by coincidence', async t => {
+  const f = await conflictFixture(t);
+  await f.queue.enqueueOperation(f.profile, { resourceType: 'survey_item', action: 'survey.item.delete',
+    payload: { surveyId: 1, mobileUuid: 'panel', version: 5 } });
+  const [first] = (await f.sync()).conflicts;
+  await f.resolveSurveyConflict(f.profile, first, 'server');
+  const [next] = (await f.sync()).conflicts;
+  assert.equal(next.operation.action, 'survey.item.delete');
+  assert.equal(f.conflictValues(next).local, null);
+  assert.equal(await f.resolveSurveyConflict(f.profile, next, 'server'), true);
+  assert.equal((await f.sync()).pendingCount, 0);
+  assert.equal(f.server.items[0].quantity, 5);
+});
+
+test('R02: failed local transaction preserves both original queue and local measurement', async t => {
+  const f = await conflictFixture(t);
+  const [review] = (await f.sync()).conflicts;
+  f.sqlite.exec("CREATE TRIGGER fail_resolution BEFORE UPDATE ON surveys BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+  await assert.rejects(f.resolveSurveyConflict(f.profile, review, 'server'), /write failed/);
+  assert.equal((await f.surveys.getSurvey(f.profile, 1)).items[0].quantity, 2);
+  assert.equal((await f.queue.listQueuedOperations(f.profile))[0].operation_uuid, f.old.operation_uuid);
+});
+
+test('R02/S01: foreground push refreshes assignments and notification tap opens the new survey during conflict', async t => {
+  const f = await conflictFixture(t);
+  let receive, tap, finished;
+  const routes = [];
+  const notifications = {
+    setNotificationHandler() {},
+    addNotificationReceivedListener(handler) { receive = handler; },
+    addNotificationResponseReceivedListener(handler) { tap = handler; },
+    getLastNotificationResponseAsync: async () => null,
+    clearLastNotificationResponseAsync: async () => {},
+  };
+  const react = {
+    createContext: () => ({}), useMemo: fn => fn(), useCallback: fn => fn, useRef: current => ({ current }),
+    useState: value => [value, () => {}], useEffect: fn => fn(),
+  };
+  const { PushNotificationProvider } = load('src/notifications/push-provider.tsx', {
+    react, 'react/jsx-runtime': { jsx() {} }, 'expo-notifications': notifications, 'expo-secure-store': {},
+    'expo-router': { router: { push: route => routes.push(route) } }, 'react-native': {},
+    '@/auth/session-provider': { useSession: () => ({ status: 'authenticated', profile: f.profile }) },
+    '@/database/repositories/installations': {}, '@/database/repositories/surveys': f.surveys,
+    '@/i18n/use-field-i18n': { useFieldI18n: () => ({}) },
+    '@/notifications/register': { registerForAssignmentPushAsync: async () => ({ status: 'registered' }) },
+    '@/sync/sync-provider': { useSync: () => ({ connectivity: 'online', syncNow: () => finished = f.sync() }) },
+  });
+  PushNotificationProvider({});
+  const notification = { request: { identifier: 'test-push', content: { data: { resource: 'survey', public_id: 'push-10' } } } };
+  receive(notification);
+  assert.equal((await finished).conflicts.length, 1);
+  tap({ notification });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(routes, [{ pathname: '/surveys/[id]', params: { id: '2' } }]);
+  assert.equal(await f.queue.getPendingOperationCount(f.profile), 1);
+});
+
+test('R02: database upgrade retains build 14 queued edits and cached survey', async t => {
+  const f = await conflictFixture(t);
+  f.sqlite.exec('ALTER TABLE surveys DROP COLUMN assignment_hidden; DELETE FROM schema_migrations WHERE version = 11;');
+  await f.database.initializeDatabase();
+  await f.database.initializeDatabase();
+  assert.equal((await f.queue.listQueuedOperations(f.profile))[0].operation_uuid, f.old.operation_uuid);
+  assert.equal((await f.surveys.getSurvey(f.profile, 1)).items[0].quantity, 2);
+  const result = await f.sync();
+  assert.equal(result.conflicts.length, 1);
+  assert.equal(result.pendingCount, 1);
 });

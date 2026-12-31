@@ -17,6 +17,7 @@ import { ensureCameraPermission, ensureLocationPermission } from '@/permissions/
 import { completeSurveyLocal, removeSurveyItemLocal, startSurveyLocal } from '@/surveys/actions';
 import { captureSurveyPhotoLocal, removeSurveyPhoto } from '@/surveys/photos';
 import { captureFieldLocation, type FieldLocationEvidence } from '@/surveys/location';
+import { conflictValues, resolveSurveyConflict } from '@/sync/survey-conflicts';
 import { useSync } from '@/sync/sync-provider';
 import type { MobileSurvey, MobileSurveyItem, SurveyPriceRange } from '@/types/api';
 import { fieldTheme } from '@/ui/theme';
@@ -30,7 +31,7 @@ export default function SurveyDetailScreen() {
   const { profile } = useSession();
   const theme = useFieldTheme();
   const { t, formatDate, formatDateTime, statusLabel, locationLabel, businessLabel } = useFieldI18n();
-  const { connectivity, revision, syncNow, error: syncError } = useSync();
+  const { connectivity, revision, syncNow, conflicts, status: syncStatus, error: syncError } = useSync();
   const [priceRange, setPriceRange] = useState<{ surveyId: number; value: SurveyPriceRange | null } | null>(null);
   const [rangeBusy, setRangeBusy] = useState(false);
   const [rangeError, setRangeError] = useState<string | null>(null);
@@ -66,6 +67,67 @@ export default function SurveyDetailScreen() {
 
   const range = priceRange?.surveyId === surveyId ? priceRange.value : null;
   const english = profile.user.locale === 'en';
+  const conflict = conflicts.find(entry => entry.server.id === surveyId &&
+    entry.operation.user_id === profile.user.id && entry.operation.company_id === profile.company.id);
+
+  if (conflict) {
+    const review = conflict;
+    const { local, remote } = conflictValues(review);
+    const disabled = busy || connectivity !== 'online' || syncStatus === 'syncing';
+    async function applyChoice(choice: 'local' | 'server') {
+      setBusy(true);
+      setActionError(null);
+      try {
+        const applied = await resolveSurveyConflict(currentProfile, review, choice);
+        await syncNow();
+        await load();
+        if (!applied) setActionError(english ? 'Data changed. Review the latest values.' : 'Data berubah. Periksa kembali nilai terbaru.');
+      } catch {
+        setActionError(english ? 'Could not verify the latest data. Reconnect and try again.' : 'Data terbaru belum dapat diperiksa. Periksa koneksi dan coba lagi.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function confirm(choice: 'local' | 'server') {
+      const label = choice === 'local' ? (english ? 'Use device data' : 'Pakai data HP') : (english ? 'Use server data' : 'Pakai data server');
+      Alert.alert(label, choice === 'local'
+        ? (english ? 'Apply this change to the server?' : 'Terapkan perubahan ini ke server?')
+        : (english ? 'Discard this local change?' : 'Buang perubahan lokal ini?'), [
+        { text: english ? 'Cancel' : 'Batal', style: 'cancel' },
+        { text: label, onPress: () => void applyChoice(choice) },
+      ]);
+    }
+
+    return <SafeAreaView style={styles.safeArea}>
+      <ScrollView contentContainerStyle={styles.container}>
+        <FieldHeader eyebrow={survey.survey_number} title={english ? 'Review changes' : 'Tinjau perubahan'}
+          onBack={() => router.back()} backLabel={t('My Surveys')} />
+        <Text style={styles.muted}>{english
+          ? 'The survey changed on the server. Choose which version of this item to keep. Other tasks can still sync.'
+          : 'Survei berubah di server. Pilih data item yang ingin disimpan. Tugas lain tetap bisa disinkronkan.'}</Text>
+        {[local, remote].map((item, index) => (
+          <View key={index} style={styles.card}>
+            <Text style={styles.cardTitle}>{index ? 'Server' : (english ? 'This device' : 'HP ini')}</Text>
+            {item ? <>
+              <Text style={styles.sectionTitle}>{item.product_name} · {item.quantity} {item.billing_unit}</Text>
+              <Text style={styles.muted}>{[
+                item.group_code, item.group_title,
+                ...Object.entries(item.measurements ?? {}).map(([name, value]) => name + ' ' + value),
+                item.volume != null ? 'Volume ' + item.volume : null, item.notes,
+              ].filter(Boolean).join(' · ') || '-'}</Text>
+            </> : <Text style={styles.muted}>{index ? (english ? 'No item' : 'Item tidak ada') : (english ? 'Delete item' : 'Hapus item')}</Text>}
+          </View>
+        ))}
+        {connectivity !== 'online' && <Text style={styles.muted}>{english ? 'Reconnect before choosing.' : 'Hubungkan internet sebelum memilih.'}</Text>}
+        <FieldErrorCard error={actionError || syncError} onRetry={syncNow} />
+        <FieldActionButton disabled={disabled} label={english ? 'Use server data' : 'Pakai data server'} onPress={() => confirm('server')} />
+        {review.server.status === 'in_progress' && <FieldActionButton variant="secondary" disabled={disabled}
+          label={english ? 'Use device data' : 'Pakai data HP'} onPress={() => confirm('local')} />}
+      </ScrollView>
+    </SafeAreaView>;
+  }
+
   const rupiah = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 });
   const rangeMessage = range?.status === 'approved'
     ? `${rupiah.format(range.minimum)} - ${rupiah.format(range.maximum)}. ${range.scope}`

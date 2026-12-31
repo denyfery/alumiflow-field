@@ -26,7 +26,11 @@ import { markFieldEventFailed, markFieldEventUploaded } from '@/database/reposit
 
 type QueuePayload = Record<string, unknown>;
 
-export type QueueProcessResult = { notice: string | null };
+export const ITEM_CONFLICT = 'survey.item.version_conflict';
+export type QueueProcessResult = {
+  notice: string | null;
+  conflicts: Map<number, QueuedOperationRow>;
+};
 
 const VERSIONED_SURVEY_ACTIONS = new Set([
   'survey.start',
@@ -46,13 +50,23 @@ async function processSurveyQueueInternal(
 ): Promise<QueueProcessResult> {
   const operations = await listQueuedOperations(profile);
 
+  const conflicts = new Map<number, QueuedOperationRow>();
   for (const operation of operations) {
+    if (!operation.action.startsWith('survey.')) continue;
     let payload: QueuePayload;
     try {
       payload = JSON.parse(operation.payload_json) as QueuePayload;
     } catch {
       await markOperationFailed(operation.operation_uuid, 'Payload queue tidak valid.');
       throw new Error('Ada queue lokal yang rusak.');
+    }
+
+    // Keep dependent writes in order without holding up other assignments.
+    const surveyId = Number(payload.surveyId);
+    if (conflicts.has(surveyId)) continue;
+    if (operation.last_error === ITEM_CONFLICT) {
+      conflicts.set(surveyId, operation);
+      continue;
     }
 
     await markOperationProcessing(operation.operation_uuid);
@@ -194,12 +208,20 @@ async function processSurveyQueueInternal(
         }
       }
 
+      if (error instanceof ApiError && error.status === 409 &&
+          (operation.action === 'survey.item.upsert' || operation.action === 'survey.item.delete') &&
+          error.code !== 'idempotency_key_conflict' && error.code !== 'operation_in_progress') {
+        await markOperationFailed(operation.operation_uuid, ITEM_CONFLICT);
+        conflicts.set(surveyId, operation);
+        continue;
+      }
+
       await markOperationFailed(operation.operation_uuid, message);
       throw error;
     }
   }
 
-  return { notice: notices.length > 0 ? notices.join(' ') : null };
+  return { conflicts, notice: notices.length > 0 ? notices.join(' ') : null };
 }
 
 async function rebaseSurveyStartConflict(

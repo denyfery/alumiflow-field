@@ -6,7 +6,7 @@ import { ApiError } from '@/api/client';
 import { getSyncState } from '@/database/repositories/sync-state';
 import { useSession } from '@/auth/session-provider';
 import { useConnectivity, type ConnectivityState } from '@/hooks/use-connectivity';
-import { runFieldSync } from '@/sync/engine';
+import { runFieldSync, type FieldSyncResult } from '@/sync/engine';
 import { getPendingOperationCount } from '@/sync/queue';
 import { createSyncScheduler, isTransientStatus, type SyncOutcome } from '@/sync/scheduler';
 import { completedSync, visibleSyncPhase, type SyncPhase } from '@/sync/sync-phase';
@@ -17,6 +17,7 @@ type SyncContextValue = {
   connectivity: ConnectivityState;
   lastSyncAt: string | null;
   revision: number;
+  conflicts: FieldSyncResult['conflicts'];
   pendingCount: number;
   error: string | null;
   syncNow: () => Promise<void>;
@@ -31,6 +32,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const { status } = phase;
   const [revision, setRevision] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<FieldSyncResult['conflicts']>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const assignmentRevision = useRef<string | undefined>(undefined);
   const scheduler = useRef<ReturnType<typeof createSyncScheduler> | null>(null);
@@ -48,6 +50,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       assignmentRevision.current = result.assignmentRevision;
       setLastSyncAt(result.serverTime);
       setRevision(value => value + 1);
+      setConflicts(result.conflicts);
       setPendingCount(result.pendingCount);
       if (result.profileChanged || offlineSession) await refreshProfile();
       if (!current()) return 'blocked';
@@ -76,6 +79,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     assignmentRevision.current = undefined;
     setLastSyncAt(null);
+    setConflicts([]);
     setPendingCount(0);
     setPhase({ status: 'idle' });
     if (!sessionKey) return;
@@ -139,9 +143,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<SyncContextValue>(
     () => ({
       ...visibleSyncPhase(phase, connectivity === 'offline', pendingCount),
-      connectivity, lastSyncAt, revision, pendingCount, syncNow,
+      connectivity, lastSyncAt, revision, pendingCount, conflicts, syncNow,
     }),
-    [phase, connectivity, lastSyncAt, revision, pendingCount, syncNow],
+    [phase, connectivity, lastSyncAt, revision, pendingCount, conflicts, syncNow],
   );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;
